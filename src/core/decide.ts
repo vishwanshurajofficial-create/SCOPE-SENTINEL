@@ -39,6 +39,12 @@ export interface DecisionInput {
   supported: { analyzerVersion: string; compilerVersion: string };
   /** Set when the storage read itself failed. A read failure must block, not throw. */
   storageError?: string;
+  /**
+   * Set when the live policy read failed. Without it, an empty `livePolicies` is indistinguishable
+   * from a failed read, and `inputsHash([])` would match a snapshot analysed against no contracts —
+   * a pass by accident. Kept separate from `storageError` so the message names the real cause.
+   */
+  policyError?: string;
 }
 
 export interface MergeDecision {
@@ -87,8 +93,13 @@ const NOT_PASS_MESSAGE: Record<Decision, string> = {
  * a generic failure, and so a wrong-subject snapshot is never even evaluated for freshness.
  */
 export function decideMerge(input: DecisionInput): MergeDecision {
+  // The messages are rendered in Bitbucket, so they carry no infrastructure detail. The reason code
+  // is what the caller logs.
   if (input.storageError !== undefined) {
-    return block('STORAGE_ERROR', `governance evidence could not be read (${input.storageError}).`);
+    return block('STORAGE_ERROR', 'governance evidence could not be read.');
+  }
+  if (input.policyError !== undefined) {
+    return block('STORAGE_ERROR', 'the governance policy could not be read.');
   }
 
   const { snapshot } = input;

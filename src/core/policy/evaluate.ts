@@ -207,10 +207,17 @@ export function evaluatePolicy(policy: CompiledPolicy, files: readonly ChangedFi
 /**
  * The only thing an enforcement layer may act on. Tier B and ADVISORY findings never appear here,
  * so a declaration can never become a block.
+ *
+ * The tier is derived from `kind` rather than read from the stored `tier` field: a snapshot is
+ * untrusted data, and a stored tier of 'B' on a PROTECTED_PATH verdict would otherwise be enough to
+ * turn a real violation into an allow.
  */
 export function blockingFindings(verdicts: readonly Verdict[]): Verdict[] {
   return verdicts.filter(
-    (v) => v.tier === 'A' && v.severity === 'BLOCKING' && (v.status === 'VIOLATION' || v.status === 'UNRESOLVED'),
+    (v) =>
+      tierOf(v.kind) === 'A' &&
+      v.severity === 'BLOCKING' &&
+      (v.status === 'VIOLATION' || v.status === 'UNRESOLVED'),
   );
 }
 

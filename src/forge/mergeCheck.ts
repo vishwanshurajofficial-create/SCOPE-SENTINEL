@@ -63,11 +63,15 @@ export async function handler(event: PRCheckEvent): Promise<MergeCheckResponse> 
 
     return decide(event);
   } catch (error) {
-    return {
-      success: false,
-      message: `SCOPE-SENTINEL internal error: ${
-        error instanceof Error ? error.message : 'unknown'
-      }`,
-    };
+    // The message is user-visible in Bitbucket. Echoing error.message leaks internal detail, so the
+    // full error is logged once and the user gets a fixed string.
+    console.error(
+      JSON.stringify({
+        event: 'scope-sentinel.mergeCheck.error',
+        message: error instanceof Error ? error.message : String(error),
+        stack: error instanceof Error ? error.stack : undefined,
+      }),
+    );
+    return { success: false, message: 'SCOPE-SENTINEL: the governance check failed to run. Contact the repository administrator.' };
   }
 }

@@ -183,7 +183,10 @@ test('a storage read failure blocks instead of throwing', () => {
   const result = decideMerge(decisionInput(null, { storageError: 'ECONNRESET' }));
   assert.equal(result.success, false);
   assert.equal(result.reason, 'STORAGE_ERROR');
-  assert.match(result.message, /ECONNRESET/);
+  // The message is rendered to the developer in Bitbucket, so it states the outcome without
+  // exposing internal detail. The reason code carries the diagnosis for logs.
+  assert.doesNotMatch(result.message, /ECONNRESET/);
+  assert.match(result.message, /could not be read/);
 });
 
 test('a snapshot for another pull request, repo or workspace blocks', () => {
@@ -272,9 +275,23 @@ test('an ADVISORY violation does not block on its own', () => {
 
 test('a Tier B verdict never blocks, even at BLOCKING severity', () => {
   // Tier B cannot be BLOCKING by construction, but if that invariant is ever weakened the merge
-  // check must still not act on it.
-  const tierB: Verdict = { ...passingVerdict(), tier: 'B', severity: 'BLOCKING', status: 'VIOLATION' };
+  // check must still not act on it. The kind is what makes it Tier B: a stored 'tier' field is not
+  // trusted, so this verdict claims tier 'A' and is still treated as Tier B.
+  const tierB: Verdict = {
+    ...passingVerdict(),
+    kind: 'APPROVAL_REQUIRED',
+    tier: 'A',
+    severity: 'BLOCKING',
+    status: 'VIOLATION',
+  };
   assert.equal(decideMerge(decisionInput(snapshotOf({ verdicts: [tierB] }))).success, true);
+});
+
+test('a stored tier cannot downgrade a real violation to an allow', () => {
+  // The inverse attack: a PROTECTED_PATH violation relabelled tier 'B' in storage. Tier is derived
+  // from kind, so the relabelling is ignored and the violation still blocks.
+  const disguised: Verdict = { ...passingVerdict(), tier: 'B', severity: 'BLOCKING', status: 'VIOLATION' };
+  assert.equal(decideMerge(decisionInput(snapshotOf({ verdicts: [disguised] }))).success, false);
 });
 
 // ---------------------------------------------------------------- deriveDecision

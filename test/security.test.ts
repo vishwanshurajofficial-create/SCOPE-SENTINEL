@@ -232,6 +232,33 @@ test('a storage row with a null policy entry blocks instead of throwing', () => 
   }
 });
 
+test('a policy read failure blocks even when an empty policy set would have matched', () => {
+  // inputsHash([]) is a real value, so a failed policy read yielding [] would pass the freshness
+  // check against a snapshot analysed with no contracts — a pass by accident.
+  const good = buildSnapshot({
+    pr: { id: 1, repoFullName: 'acme/shop', workspace: 'acme' },
+    sourceSha: 'a'.repeat(40),
+    targetSha: 'b'.repeat(40),
+    policies: [],
+    verdicts: [],
+    decision: 'PASS',
+    completeness: 'COMPLETE',
+    trigger: { event: 'push', eventId: 'e' },
+    analyzedAt: '2026-11-19T00:00:00Z',
+  });
+  const base = {
+    snapshot: good,
+    subject: { pr: { id: 1, repoFullName: 'acme/shop', workspace: 'acme' }, sourceSha: 'a'.repeat(40) },
+    livePolicies: [],
+    supported: { analyzerVersion: '1.0.0', compilerVersion: 'none' },
+  };
+  assert.equal(decideMerge(base as never).success, true, 'sanity: this row would otherwise allow');
+  const withError = decideMerge({ ...base, policyError: 'confluence timeout' } as never);
+  assert.equal(withError.success, false);
+  assert.match(withError.message, /policy could not be read/);
+  assert.doesNotMatch(withError.message, /confluence timeout/, 'infrastructure detail stays out of the user message');
+});
+
 test('a snapshot cannot be replayed across workspaces with the same repo name', () => {
   // Handled in decide.test.ts by identity binding; this asserts the rule is not path-dependent.
   const p = policy([]);
