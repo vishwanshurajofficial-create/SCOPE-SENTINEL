@@ -78,3 +78,33 @@ These are **local** results. Nothing here is evidence about the Forge runtime.
 | "The merge check recomputes the inputs hash from live policy, cheaply." | Dead. The payload has only a PR id (V8), so even *locating* the revision costs an API call. Freshness must be designed around measured cost, not assumed cheap. |
 | "`on-merge` is a post-merge reporting trigger." | False. It runs **prior to the merge completing** and can abort it (V10). It is the blocking trigger. |
 | "`@forge/kvs` is confirmed as the storage package." | Not confirmed. `@forge/storage` also exists with a different description (V13). |
+
+---
+
+## MEASURED — 2026-11-19, M3 (local machine, not the Forge runtime)
+
+| ID | Measurement | Value |
+|---|---|---|
+| M13 | Test suite | `node --test test/*.test.ts` → **117 pass, 0 fail, 0 skipped** |
+| M14 | Coverage | Node built-in `--experimental-test-coverage` → **99.40% lines, 92.68% branch, 100% funcs** (no coverage dependency added) |
+| M15 | Typecheck | `tsc --noEmit` → exit 0 |
+| M16 | Emit | `tsc --outDir` → 9 src + test JS files; emitted `decide.js` imports cleanly under Node |
+| M17 | Manifest validation | `node scripts/validate-manifest.mjs` → VALID; negative control (bad trigger) rejected |
+| M18 | Architecture boundary | `test/architecture.test.ts` → core imports no `@forge/*`, no `node:fs`, no network; negative control proves the scanners fire |
+| M19 | Parser DoS | `'('.repeat(5000)` → was RangeError; now returns `imports:null` with a parse error |
+| M20 | Parser throughput | 20 000 imports in ~50 ms local (single-threaded, cold) |
+| M21 | `typescript` on disk | 23 MB (unchanged — U3 remains the largest open risk) |
+
+## VERIFIED-BY-CODE — 2026-11-19 (reasoned from source, no test)
+
+| ID | Claim | Why no test |
+|---|---|---|
+| VC1 | `canonicalJson` cannot be polluted through `Object.prototype` | It iterates `Object.entries` of a rebuilt object; a polluted prototype adds no own keys. Testing this would require mutating a global, which leaks between tests. |
+
+## Newly UNKNOWN from M3
+
+| ID | Question | Settles it |
+|---|---|---|
+| U20 | Does the adapter's source-SHA fetch → merge window matter in practice? (C21) | Deployed test with a push racing a merge |
+| U21 | Are concurrent invocations for the same PR actually possible, and does last-write-wins on a snapshot id matter? | Deployed probe; the core is idempotent by construction (M3 determinism tests) |
+| U22 | Does `console.error` (added in C20) reach Forge's log retention, and for how long? | Forge logging docs |

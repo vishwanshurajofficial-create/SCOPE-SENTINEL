@@ -210,3 +210,94 @@ gated on a deploy, not on more code.
 
 Nothing above is reported as passing.
 
+
+---
+
+## 2026-11-19 — M3 — revision-bound evidence and the decision engine
+
+### Baseline verified before work (mission required this)
+
+`e7a3402`, 47 tests passing, `tsc --noEmit` clean, working tree clean. Not 47 "reported earlier" —
+47 measured, then the work started.
+
+### Final state
+
+| Check | Result |
+|---|---|
+| `tsc --noEmit` | exit 0, 0 errors |
+| `node --test test/*.test.ts` | **117 pass, 0 fail, 0 skipped** |
+| `node --test --experimental-test-coverage` | **99.40% lines, 92.68% branches, 100% functions** |
+| `node scripts/validate-manifest.mjs` | manifest VALID; negative control rejected |
+| `npm run check` (all three) | exit 0 |
+| `tsc --outDir` emit | produced JS for 9 src files + 3 test files; `decide.js` imports cleanly |
+| `forge build` / `forge deploy` | **NOT RUN — blocked, see below** |
+
+Coverage is measured with Node's built-in coverage. No coverage dependency was added.
+
+Uncovered lines are all defensive branches that are unreachable by construction: the Tier B arm of
+`evaluateRule`'s switch, and `??` fallbacks inside `identityOf` that `validateSnapshot` makes
+unreachable. 92.68% branch rather than 100% is the honest figure.
+
+### What M3 changed
+
+- `src/core/evidence/snapshot.ts` — rewritten. Canonical serialisation, deterministic id over an
+  explicit hashed-field set, provenance explicitly excluded, snapshot versioning, validation of
+  every field *and array element* at the read boundary.
+- `src/core/decide.ts` — rewritten. Identity binding, freshness, versions, completeness, decision,
+  then a belt-and-braces blocking-findings check.
+- `src/core/policy/evaluate.ts` — tier derived from kind; prefix fallback matches as a glob; empty
+  changed-file list is INCOMPLETE; `undefined` imports is INCOMPLETE; package bans cover subpaths.
+- `src/core/policy/schema.ts` — globs that match nothing are rejected.
+- `src/core/policy/compile.ts` — canonicalJson refuses values JSON conflates.
+- `src/core/contract/changeContract.ts` — instants must be ISO 8601 with an explicit zone.
+- `src/core/analyze/imports.ts` — a parser stack overflow becomes "cannot tell", not a crash.
+- `src/forge/mergeCheck.ts` — the catch logs and does not leak.
+
+### Defects found and fixed, in order of discovery
+
+All reproduced before fixing. Full detail in `docs/M3-SECURITY-REVIEW.md`.
+
+| ID | Severity | Defect | Found by |
+|---|---|---|---|
+| C1 | CRITICAL | Deeply nested source crashed the parser (RangeError) instead of blocking | new security test |
+| C2 | HIGH | `expiresAt` accepted any `Date.parse`-able string; zone-less strings meant different instants per machine | new security test |
+| C3 | HIGH | Snapshot not bound to (pr, sourceSha) — a stale or foreign row verified and allowed | design review of decide.ts |
+| C4 | MEDIUM | Snapshot id hashed `analyzedAt`, so duplicate webhooks were not idempotent | determinism test |
+| C5 | MEDIUM | `inputsHash` recomputed, not authenticated, so editing it was undetected | tamper test |
+| C6 | MEDIUM | Verdict order changed the id | set-semantics test |
+| C7 | MEDIUM | Malformed row threw instead of blocking | malformed-row test |
+| C8 | LOW | Backslash in a glob accepted | new security test |
+| C9 | LOW | Vacuously true assertion in a test | reading the test |
+| C10 | MEDIUM | `source.version` and `rules` type unvalidated | coverage report |
+| C11 | MEDIUM | `canonicalJson` conflated `NaN`/`null` and `[undefined]`/`[]` — two policies, one hash | reasoning about `JSON.stringify` |
+| C12 | CRITICAL | `validateGlob` checked pairing, not content: `src/[]/**` accepted and matched nothing | delegated M1 audit |
+| C13 | HIGH | Directory-replacement fallback used string equality, so `src/*/secrets/**` missed `src/billing/secrets` | delegated M1 audit |
+| C14 | MEDIUM | `imports: undefined` read as "imports nothing" | delegated M1 audit |
+| C15 | MEDIUM | Package ban did not cover subpath imports | delegated M1 audit |
+| C16 | MEDIUM | Empty changed-file list produced no verdicts — a failed diff looked like a clean pass | delegated M1 audit |
+| C17 | HIGH | `validateSnapshot` validated arrays' existence, not their elements; `policies: [null]` threw | adversarial "no row throws" test |
+| C18 | HIGH | `blockingFindings` trusted the stored `tier`, so relabelling a violation to `'B'` allowed the merge | inverting the Tier B test |
+| C19 | MEDIUM | Empty `livePolicies` indistinguishable from a failed policy read; `inputsHash([])` matched | delegated decision-boundary audit |
+| C20 | MEDIUM | `storageError` / `error.message` rendered to the user in Bitbucket | delegated decision-boundary audit |
+
+### The two defects worth reading twice
+
+**C12 and C17 share a shape**: a validator that checks a thing exists rather than checking that it is
+sound. C12 checked brackets were balanced; C17 checked arrays were arrays. Both read as "validation
+present" and both failed open. The lesson recorded in the review: validation must be tested by
+enumerating what it *rejects*, not by confirming it exists.
+
+**C18 was found by inverting an existing test.** The test said "Tier B does not block"; the defect
+was that a forged `'B'` could make it block *as an allow*. The test was correct and the code was
+correct; the untested direction was not.
+
+### Not measured, and why
+
+- **AC1.4 coverage** — measured now (99.40% lines). No tool was added; Node has coverage built in.
+- **Concurrency under real parallelism** — the invariants are tested as *interleavings of the pure
+  decision function* (stale-vs-fresh, sibling PR, duplicate invocations, wrong-policy analysis). There
+  is no threading or async in the core, so this is the whole surface. Real concurrent invocations
+  against live storage are **NOT TESTED** and need a deploy.
+- **Everything platform-related** — timeout, memory, bundle size, Premium entitlement, live payload.
+  `forge build` was not run: it requires authentication, which this session is not permitted to
+  attempt.

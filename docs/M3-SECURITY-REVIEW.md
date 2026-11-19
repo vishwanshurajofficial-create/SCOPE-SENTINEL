@@ -233,9 +233,75 @@ Fix: zero changed files yields one `INCOMPLETE` verdict per Tier A rule.
   VERIFIED; `contentHash: null` is a VIOLATION. Checked, no defect.
 
 
+---
+
+## Third pass — delegated audit of the decision boundary
+
+### C18 — HIGH — A stored `tier` could downgrade a violation to an allow (FIXED)
+
+`blockingFindings()` filtered on `v.tier === 'A'`. A snapshot is untrusted data, so a stored
+`PROTECTED_PATH` **VIOLATION** relabelled `tier: 'B'` was skipped and the merge allowed.
+
+Found by inverting the existing Tier B test: that test asserted a Tier B verdict does not block, so
+the reviewer asked what a forged tier would do to a Tier A verdict.
+
+Fix: the tier is derived from `kind` via `tierOf(v.kind)`, never read from the stored field. Both
+directions are tested — a fake Tier B verdict is ignored, and a `PROTECTED_PATH` verdict labelled
+`'B'` still blocks.
+
+### C19 — MEDIUM — A failed policy read was indistinguishable from "no policies" (FIXED)
+
+`inputsHash([])` is a perfectly good value, so a policy read that failed and yielded `[]` matched a
+snapshot analysed against no contracts — an allow produced by an infrastructure failure.
+`storageError` existed for the evidence read; there was no equivalent for the policy read.
+
+Fix: `DecisionInput.policyError`, checked before the freshness comparison. Tested with a row that
+otherwise allows.
+
+### C20 — MEDIUM — Internal detail was rendered to the user (FIXED)
+
+`decideMerge` interpolated `storageError` into the message and `handler`'s catch returned
+`error.message`. Both are shown to the developer in Bitbucket.
+
+Fix: messages state the outcome only; the diagnosis stays in `reason` and the structured server log.
+An existing test asserted the leaking behaviour (`/ECONNRESET/`); it was changed, and that change is
+part of the finding — the test encoded the defect.
+
+### C21 — LOW — Documented gap: adapter duty for `subject`
+
+`decideMerge` binds snapshot→`subject`, not snapshot→"the revision Bitbucket is about to merge". The
+adapter must fetch the source SHA, and a PR can be pushed to between that fetch and the merge.
+
+Status: **NOT FIXED — not fixable in the pure core.** Recorded as an explicit adapter obligation
+below. The exposure is bounded by the platform re-invoking `on-merge` at merge time (V10), so the
+window is one invocation.
+
+---
+
+## Adapter contract (required of the M4 adapter layer)
+
+The decision engine is sound only if the adapter supplies the real subject:
+
+1. `subject.pr` and `subject.sourceSha` are read from the Bitbucket API **during** this invocation,
+   never from a cache or module scope.
+2. If the source SHA cannot be read, return a block — never call `decideMerge` with a guessed subject.
+3. A failed policy read sets `policyError`, not `livePolicies: []`.
+4. A throw from `decideMerge` is not swallowed.
+5. Persisting a snapshot is best-effort: a write failure must not turn a block into an allow.
+
+**None of 1–5 is verified.** The adapter does not exist yet (M4). Recorded so M4 can be reviewed
+against it.
+
+---
+
+## Verified-as-correct (tested, not assumed)
+
 | Property | Evidence |
 |---|---|
-| A Tier B rule can never block | `compile` rejects Tier B at `BLOCKING`; `decideMerge` ignores Tier B verdicts even if forced to `BLOCKING` (`test/decide.test.ts:273`) |
+| A Tier B rule can never block | `compile` rejects Tier B at `BLOCKING`; `blockingFindings` derives tier from `kind`, so a forged `tier` field is inert (C18) |
+| A stored tier cannot downgrade a Tier A violation | tested in `test/decide.test.ts` (C18) |
+| A policy-read failure blocks | tested with a row that otherwise allows (C19) |
+| User-visible messages carry no infrastructure detail | tested in `test/decide.test.ts` and `test/security.test.ts` (C20) |
 | An ADVISORY finding never blocks | `blockingFindings` filters on severity; tested |
 | A PASS carrying a blocking violation is refused | belt-and-braces check in `decideMerge`; tested |
 | Distinct policies cannot share a content hash through JSON coercion | `canonicalJson` refuses `NaN`/`Infinity`/`undefined`; tested (C11) |
