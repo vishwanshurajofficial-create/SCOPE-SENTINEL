@@ -9,6 +9,8 @@ import { contractBlocker, validateChangeContract } from '../src/core/contract/ch
 import { compile } from '../src/core/policy/compile.ts';
 import { evaluatePolicy, blockingFindings, type ChangedFile } from '../src/core/policy/evaluate.ts';
 import { validateGlob } from '../src/core/policy/schema.ts';
+import { decideMerge } from '../src/core/decide.ts';
+import { buildSnapshot } from '../src/core/evidence/snapshot.ts';
 
 const approval = { approvedBy: 'a', approvedAt: '2026-11-19T00:00:00Z', transitionId: 't' };
 const policy = (rules: unknown[]) =>
@@ -185,7 +187,50 @@ test('an empty changed-file list is INCOMPLETE, not a clean pass', () => {
   assert.equal(findings[0]?.status, 'INCOMPLETE', 'a failed diff enumeration must not look like no changes');
 });
 
-// ---------------------------------------------------------------- replay / cross-repo
+// ---------------------------------------------------------------- malformed storage rows
+
+test('a storage row with a null policy entry blocks instead of throwing', () => {
+  // validateSnapshot checked that policies IS an array, not what is IN it. verifySnapshot then
+  // dereferences each element, so a corrupt row threw out of decideMerge - the exact defect C7
+  // claimed fixed. Fail-closed must be total: no exception on any stored row.
+  const good = buildSnapshot({
+    pr: { id: 7, repoFullName: 'acme/shop', workspace: 'acme' },
+    sourceSha: 'a'.repeat(40),
+    targetSha: 'b'.repeat(40),
+    policies: [],
+    verdicts: [],
+    decision: 'PASS',
+    completeness: 'COMPLETE',
+    trigger: { event: 'push', eventId: 'e1' },
+    analyzedAt: '2026-11-19T00:00:00Z',
+  });
+  const subject = { pr: { id: 7, repoFullName: 'acme/shop', workspace: 'acme' }, sourceSha: 'a'.repeat(40) };
+  const input = (snapshot: unknown) =>
+    ({
+      snapshot,
+      subject,
+      livePolicies: [],
+      // No policies means no compiler ran, so the snapshot records 'none'. Matching it exactly is
+      // the point: this test is about corrupt rows, not versions.
+      supported: { analyzerVersion: '1.0.0', compilerVersion: 'none' },
+    }) as never;
+
+  // Sanity: the unmodified row passes.
+  assert.equal(decideMerge(input(good)).success, true);
+
+  for (const corrupt of [
+    { ...good, policies: [null] },
+    { ...good, verdicts: [null] },
+    { ...good, policies: [{}] },
+    { ...good, verdicts: [{ status: 12345 }] },
+  ]) {
+    let decision: { success: boolean; reason: string } | undefined;
+    assert.doesNotThrow(() => {
+      decision = decideMerge(input(corrupt));
+    }, `decideMerge threw on ${JSON.stringify(corrupt).slice(0, 80)}`);
+    assert.equal(decision?.success, false, 'a corrupt row must block');
+  }
+});
 
 test('a snapshot cannot be replayed across workspaces with the same repo name', () => {
   // Handled in decide.test.ts by identity binding; this asserts the rule is not path-dependent.

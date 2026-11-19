@@ -91,6 +91,15 @@ export function validateSnapshot(raw: unknown): EvidenceSnapshot {
   if (!Number.isInteger(pr.id)) throw new Error('snapshot: pr.id must be an integer');
   const verdicts = s.verdicts;
   if (!Array.isArray(verdicts)) throw new Error('snapshot: verdicts must be an array');
+  // The elements are dereferenced by verifySnapshot and by the decision itself, so an array of the
+  // right type with the wrong contents throws downstream. C7 fixed the top-level fields and left
+  // this; a corrupt row must block, never throw.
+  verdicts.forEach((verdict, i) => {
+    if (typeof verdict !== 'object' || verdict === null) throw new Error(`snapshot: verdicts[${i}] must be an object`);
+    const v = verdict as Record<string, unknown>;
+    if (typeof v.ruleId !== 'string' || v.ruleId.length === 0) throw new Error(`snapshot: verdicts[${i}].ruleId is required`);
+    if (typeof v.status !== 'string') throw new Error(`snapshot: verdicts[${i}].status is required`);
+  });
   if (s.completeness !== 'COMPLETE' && s.completeness !== 'INCOMPLETE') {
     throw new Error('snapshot: completeness must be COMPLETE or INCOMPLETE');
   }
@@ -98,6 +107,15 @@ export function validateSnapshot(raw: unknown): EvidenceSnapshot {
     throw new Error(`snapshot: unknown decision ${JSON.stringify(s.decision)}`);
   }
   if (!Array.isArray(s.policies)) throw new Error('snapshot: policies must be an array');
+  (s.policies as unknown[]).forEach((policy, i) => {
+    if (typeof policy !== 'object' || policy === null) throw new Error(`snapshot: policies[${i}] must be an object`);
+    const p = policy as Record<string, unknown>;
+    for (const field of ['contractId', 'contentHash', 'compilerVersion']) {
+      if (typeof p[field] !== 'string' || (p[field] as string).length === 0) {
+        throw new Error(`snapshot: policies[${i}].${field} is required`);
+      }
+    }
+  });
 
   return {
     ...(s as unknown as EvidenceSnapshot),
