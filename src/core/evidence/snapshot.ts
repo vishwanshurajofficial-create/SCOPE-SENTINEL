@@ -1,29 +1,54 @@
 /**
  * Revision-bound evidence: what was analysed, against which inputs, by which code.
  *
- * The type makes two forgeries expensive and one mistake impossible:
- *  - `inputsHash` is recomputed from the *compiled policies* at build time, so a snapshot cannot
- *    claim inputs it was not computed from.
- *  - `analyzerVersion`/`compilerVersion` are baked in, so a snapshot produced by older code is
- *    identifiable rather than silently trusted.
- *  - `sourceSha`/`targetSha` are required fields: there is no way to construct a snapshot without
- *    binding it to a revision, which is what AC2.4 asks for.
+ * Which fields participate in the hash is a security property, so it is stated explicitly rather
+ * than left implicit in the code:
+ *
+ *   HASHED (decision-bearing — editing any of these breaks the id):
+ *     pr, sourceSha, targetSha, inputsHash, policies[{contractId,contentHash}],
+ *     verdicts, decision, completeness, analyzerVersion, compilerVersion, snapshotVersion
+ *
+ *   NOT HASHED (provenance only, not authenticated):
+ *     analyzedAt, trigger  — the clock and the webhook id do not change whether a merge is safe.
+ *
+ * Consequences, stated honestly:
+ *  - Two analyses of the same revision with the same inputs produce the same id, so a duplicate
+ *    webhook is an idempotent write rather than a second row. (Hashing `analyzedAt` would have
+ *    broken this; the first version of this file did exactly that.)
+ *  - Hashing does NOT make storage immutable. Anyone who can write our storage can write a
+ *    consistent forgery. The id only makes an *inconsistent* edit detectable. Real protection is
+ *    the merge check recomputing `inputsHash` from live policy, which a forger cannot predict.
  */
 import { type CompiledPolicy, canonicalJson, inputsHash, sha256 } from '../policy/compile.ts';
 import type { Verdict } from '../policy/evaluate.ts';
 
 export const ANALYZER_VERSION = '1.0.0';
+/** Bumped when the hashed field set changes: old snapshots must not verify under a new scheme. */
+export const SNAPSHOT_VERSION = '1.0.0';
 
 export type Decision = 'PASS' | 'FAIL' | 'NEEDS_REVIEW' | 'INCOMPLETE' | 'UNRESOLVED';
+export type Completeness = 'COMPLETE' | 'INCOMPLETE';
+
+export interface PrIdentity {
+  id: number;
+  repoFullName: string;
+  workspace: string;
+}
+
+/** Merge-check inputs that may change between analysis and merge. The merge check supplies this. */
+export interface RevisionIdentity {
+  pr: PrIdentity;
+  sourceSha: string;
+}
 
 export interface SnapshotInput {
-  pr: { id: number; repoFullName: string; workspace: string };
+  pr: PrIdentity;
   sourceSha: string;
   targetSha: string;
   policies: readonly CompiledPolicy[];
   verdicts: readonly Verdict[];
   decision: Decision;
-  completeness: 'COMPLETE' | 'INCOMPLETE';
+  completeness: Completeness;
   trigger: { event: 'push' | 'reviewer' | 'manual'; eventId: string };
   analyzedAt: string;
 }
@@ -33,48 +58,115 @@ export interface EvidenceSnapshot extends SnapshotInput {
   inputsHash: string;
   analyzerVersion: string;
   compilerVersion: string;
+  snapshotVersion: string;
 }
 
-/** Everything except the derived fields, hashed. `snapshotId` is derived from this, not the reverse. */
-function identityOf(input: SnapshotInput): unknown {
+/**
+ * Cache identity: (prId, sourceSha).
+ * `targetSha` is deliberately excluded: the destination branch advancing does not invalidate
+ * analysis of a source revision. It is carried as provenance and compared by the caller if needed.
+ */
+export function cacheKey(identity: RevisionIdentity): string {
+  return `${identity.pr.workspace}|${identity.pr.repoFullName}#${identity.pr.id}@${identity.sourceSha}`;
+}
+
+function requireNonEmptyString(value: unknown, where: string): string {
+  if (typeof value !== 'string' || value.length === 0) throw new Error(`${where}: must be a non-empty string`);
+  return value;
+}
+
+/** Git SHAs are hex. Accepting arbitrary strings would let `''` or `'HEAD'` act as a revision. */
+function requireSha(value: unknown, where: string): string {
+  const sha = requireNonEmptyString(value, where);
+  if (!/^[0-9a-f]{7,64}$/i.test(sha)) throw new Error(`${where}: must be a hex commit SHA, got "${sha}"`);
+  return sha;
+}
+
+/** The trust boundary. Everything arriving from storage passes through here before it is used. */
+export function validateSnapshot(raw: unknown): EvidenceSnapshot {
+  if (typeof raw !== 'object' || raw === null) throw new Error('snapshot: must be an object');
+  const s = raw as Record<string, unknown>;
+  const pr = s.pr as Record<string, unknown> | undefined;
+  if (typeof pr !== 'object' || pr === null) throw new Error('snapshot: pr is required');
+  if (!Number.isInteger(pr.id)) throw new Error('snapshot: pr.id must be an integer');
+  const verdicts = s.verdicts;
+  if (!Array.isArray(verdicts)) throw new Error('snapshot: verdicts must be an array');
+  if (s.completeness !== 'COMPLETE' && s.completeness !== 'INCOMPLETE') {
+    throw new Error('snapshot: completeness must be COMPLETE or INCOMPLETE');
+  }
+  if (s.decision !== 'PASS' && s.decision !== 'FAIL' && s.decision !== 'NEEDS_REVIEW' && s.decision !== 'INCOMPLETE' && s.decision !== 'UNRESOLVED') {
+    throw new Error(`snapshot: unknown decision ${JSON.stringify(s.decision)}`);
+  }
+  if (!Array.isArray(s.policies)) throw new Error('snapshot: policies must be an array');
+
   return {
-    pr: input.pr,
-    sourceSha: input.sourceSha,
-    targetSha: input.targetSha,
-    inputsHash: inputsHash(input.policies),
-    policies: input.policies.map((p) => ({ contractId: p.contractId, contentHash: p.contentHash })),
-    verdicts: input.verdicts,
-    decision: input.decision,
-    completeness: input.completeness,
-    trigger: input.trigger,
-    analyzedAt: input.analyzedAt,
+    ...(s as unknown as EvidenceSnapshot),
+    pr: {
+      id: pr.id as number,
+      repoFullName: requireNonEmptyString(pr.repoFullName, 'snapshot: pr.repoFullName'),
+      workspace: requireNonEmptyString(pr.workspace, 'snapshot: pr.workspace'),
+    },
+    sourceSha: requireSha(s.sourceSha, 'snapshot: sourceSha'),
+    targetSha: requireSha(s.targetSha, 'snapshot: targetSha'),
+    snapshotId: requireNonEmptyString(s.snapshotId, 'snapshot: snapshotId'),
+    inputsHash: requireNonEmptyString(s.inputsHash, 'snapshot: inputsHash'),
+    analyzerVersion: requireNonEmptyString(s.analyzerVersion, 'snapshot: analyzerVersion'),
+    compilerVersion: requireNonEmptyString(s.compilerVersion, 'snapshot: compilerVersion'),
+    snapshotVersion: requireNonEmptyString(s.snapshotVersion, 'snapshot: snapshotVersion'),
   };
 }
 
 /**
- * Two analyses of the same revision with the same inputs and findings produce the same id, so a
- * duplicate webhook is a harmless no-op write rather than a second row (M3 hazard table).
+ * The hashed subset. `inputsHash` is hashed as *stored*, not recomputed, so editing the field is
+ * detected. `buildSnapshot` computes it from the policies first, so the two agree by construction.
+ * Verdicts are sorted because findings are a set: two analyses that found the same things in a
+ * different order are the same evidence.
  */
+function identityOf(
+  s: SnapshotInput & { inputsHash: string } & Partial<Pick<EvidenceSnapshot, 'analyzerVersion' | 'compilerVersion'>>,
+): unknown {
+  return {
+    snapshotVersion: SNAPSHOT_VERSION,
+    pr: { id: s.pr.id, repoFullName: s.pr.repoFullName, workspace: s.pr.workspace },
+    sourceSha: s.sourceSha,
+    targetSha: s.targetSha,
+    inputsHash: s.inputsHash,
+    policies: s.policies.map((p) => ({ contractId: p.contractId, contentHash: p.contentHash })),
+    verdicts: [...s.verdicts].sort((a, b) => {
+      const key = (v: Verdict) => `${v.ruleId}\u0000${v.kind}\u0000${v.path ?? ''}\u0000${v.line ?? 0}\u0000${v.status}`;
+      return key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0;
+    }),
+    decision: s.decision,
+    completeness: s.completeness,
+    analyzerVersion: s.analyzerVersion ?? ANALYZER_VERSION,
+    compilerVersion: s.compilerVersion ?? s.policies[0]?.compilerVersion ?? 'none',
+  };
+}
+
 export function buildSnapshot(input: SnapshotInput): EvidenceSnapshot {
   const compilerVersions = new Set(input.policies.map((p) => p.compilerVersion));
   if (compilerVersions.size > 1) {
     throw new Error(`policies compiled by different compiler versions: ${[...compilerVersions].join(', ')}`);
   }
-  const snapshotId = sha256(canonicalJson(identityOf(input)));
-  return {
+  const compilerVersion = input.policies[0]?.compilerVersion ?? 'none';
+  const withVersions = {
     ...input,
-    snapshotId,
     inputsHash: inputsHash(input.policies),
     analyzerVersion: ANALYZER_VERSION,
-    compilerVersion: input.policies[0]?.compilerVersion ?? 'none',
+    compilerVersion,
+  };
+  return {
+    ...withVersions,
+    snapshotId: sha256(canonicalJson(identityOf(withVersions))),
+    snapshotVersion: SNAPSHOT_VERSION,
   };
 }
 
 /**
- * Recompute the id and check it matches. Called by the merge check before trusting a row: a row
- * edited in storage will not reproduce its own id, so tampering is detectable even though storage
- * is not immutable (the plan is explicit that it must not claim to be).
+ * Recompute the id and check it matches. `analyzerVersion` and `compilerVersion` are inside the
+ * hash, so downgrading a snapshot's claimed version is detected rather than trusted.
  */
 export function verifySnapshot(snapshot: EvidenceSnapshot): boolean {
+  if (snapshot.snapshotVersion !== SNAPSHOT_VERSION) return false;
   return sha256(canonicalJson(identityOf(snapshot))) === snapshot.snapshotId;
 }
