@@ -154,6 +154,48 @@ plan's "cut to those six" kill criterion.
 
 ---
 
+## 2026-11-19 — M2 — Jira change contract + restricted analysis
+
+```
+$ npx tsc --noEmit  → 0 errors
+$ npm test          → 47 pass, 0 fail
+$ node --input-type=module -e '…'   # analysis timing, 200 files
+  200 realistic files                7.2 ms
+  200 × 600-line files             153.7 ms
+  200 files × 200 imports each      90.1 ms
+```
+
+Commit `090b3c7`. All timings are **LOCAL**, on this machine, not the Forge runtime.
+
+| AC | Result | How it is proven |
+|---|---|---|
+| AC2.1 unauthorised path blocks | **PASS** | `scripts/deploy.sh` outside `src/app/**` → VIOLATION |
+| AC2.2 authorised-only PR passes with zero findings | **PASS** | two authorised paths → 0 violations, `scopeIsComplete` true |
+| AC2.3 every computed specifier is INCOMPLETE, none VERIFIED | **PASS** | `import(\`./${x}\`)`, `require(path)`, `import(name)` all yield `imports:null` |
+| AC2.4 no verdict without SHA + scope | **PARTIAL** | scope is enforced by type; the SHA binding is a snapshot field that lands in M3. Not claimed as done |
+| AC2.5 Tier B rules never block in the same run | **PASS** | carried from M1 (`evaluate` filters Tier B before evaluation) |
+
+**Timing conclusion:** parsing is not the bottleneck — ~0.45 ms per file at 200 imports each. If
+sync-first fails, it fails on **fetching the diff** (U17) and on the **23 MB `typescript` bundle**
+(U3), not on analysis. Both are still unmeasured because they need a deploy.
+
+Two defects fixed while building:
+
+1. **Empty `protectedPaths` was rejected.** `strings()` demanded a non-empty array, but a contract
+   that protects nothing is legitimate. Now allowed for that field only; `authorizedPaths` stays
+   non-empty, because a contract that authorises nothing is a mistake rather than a policy.
+2. **`parseDiagnostics` is not in the public typings.** It is the only way to detect syntax errors
+   without building a full `Program`. Cast, with the parse-error test as the tripwire.
+
+### Bundle risk — U3, unresolved and material
+
+`du -sm node_modules/typescript` → **23 MB**. The plan's kill criterion for M0/M3 is "typescript
+cannot be bundled within the size limit → analyzer needs a Remote backend, which contradicts ₹0".
+That cannot be answered locally. It is the largest open technical risk in the project and it is
+gated on a deploy, not on more code.
+
+---
+
 ## BLOCKED — not yet run
 
 | Item | Why blocked | What unblocks it |
