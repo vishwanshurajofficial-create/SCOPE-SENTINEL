@@ -39,7 +39,11 @@ Source: `https://developer.atlassian.com/platform/forge/manifest-reference/modul
 | **M5** | **Forge CLI Node requirement** | `Error: Unsupported Node.js version. The CLI requires Node.js ^22.23.4 \|\| ^24.22.1 \|\| >=26.12.1, but you're using Node.js v24.21.0.` — local Node is below the floor. |
 | M6 | Compatible Node fetched locally | `npx node@24.22.1 -v` → `v24.22.1` |
 | M7 | Typecheck | `tsc --noEmit` → clean, 0 errors |
-| M8 | Tests | `node --test test/*.test.ts` → 5 pass, 0 fail |
+| M8 | Tests | `node --test test/*.test.ts` → 5 pass, 0 fail (M0), then 31 pass, 0 fail (after M1) |
+| M9 | `forge` CLI reachable under pinned Node | `npx node@24.22.1 …/cli.js whoami` → `Error: Not logged in` — the CLI runs; only auth is missing |
+| M10 | `forge lint` is not an offline check | `… cli.js lint` → same `Not logged in`. It authenticates before reading the manifest, so it cannot replace offline schema validation |
+| M11 | `path.matchesGlob` exists and is typed | `node_modules/@types/node/path.d.ts:105`. Returns `false` (not an error) for malformed patterns — the reason globs are validated at compile time |
+| M12 | `matchesGlob('src/billing', 'src/billing/**')` | `false` — a directory-level glob does not cover its own path; handled in `matches()` |
 
 These are **local** results. Nothing here is evidence about the Forge runtime.
 
@@ -64,6 +68,8 @@ These are **local** results. Nothing here is evidence about the Forge runtime.
 | U15 | Scope strings for Confluence / Jira / repository reads (only V4 known) | `.../manifest-reference/permissions` |
 | U16 | ~~Does the payload carry SHAs?~~ | **RESOLVED: no (V8)** |
 | **U17** | **How many API calls and how much wall-clock a check needs to turn `pullrequest.id` into a diff** — i.e. the true per-invocation cost of sync-first | Deployed probe against a real PR |
+| U18 | Whether a Forge function handler must be a *default* export, and whether `forge/mergeCheck.handler` resolves the `handler` named export under a custom `src/` root | `forge deploy` (or the CLI bundler) — **not** inferable from the manifest schema |
+| U19 | Whether the platform runs a `bitbucket:mergeCheck` function before or after the `on-merge` merge commit is created when configured Required | Deployed test; docs say "prior to the merge completing" (V10) but not whether the response can still abort |
 
 ## Retired claims
 

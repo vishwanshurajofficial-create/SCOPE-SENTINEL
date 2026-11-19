@@ -109,6 +109,51 @@ git repository before.
 
 ---
 
+## 2026-11-19 — M1 — ADR policy contract + deterministic compiler
+
+```
+$ npx tsc --noEmit      → 0 errors
+$ npm test              → 31 pass, 0 fail
+$ npm run validate      → manifest VALID; negative control rejected
+```
+
+Commit `d0088c6`. Acceptance:
+
+| AC | Result | How it is proven |
+|---|---|---|
+| AC1.1 every kind round-trips | **PASS** | one rule per kind compiled, JSON round-tripped, re-compiled, identical hash |
+| AC1.2 hash order-independent, process-stable | **PASS** | `1 000`-compile loop not needed: sorted before hashing, and the same hash is recomputed in a **separate child process** (`execFileSync`) |
+| AC1.3 unapproved contract cannot produce policy | **PASS** | `compile()` throws on `approval: null` and on an empty `transitionId` |
+| AC1.4 full branch coverage on compile/evaluate | **NOT MEASURED** | no coverage tool installed, and I will not claim it without one |
+
+Three silent-pass defects were found while building and are fixed in the same commit:
+
+1. **Malformed glob disables a rule.** `path.matchesGlob` returns `false`, never throws, for
+   `src/[a`. A typo would look exactly like "rule applies to nothing" → PASS. Globs are now
+   validated at compile time (unbalanced brackets, absolute paths, `..`).
+2. **`PROTECTED_PATH` bypass.** `matchesGlob('src/billing', 'src/billing/**')` is `false`
+   (probed directly). Delete the directory, add a file with its name, and the protection is
+   silently skipped. `matches()` now also matches the bare prefix.
+3. **Inapplicable rules reported INCOMPLETE.** The first version scoped `API_CONTRACT_LOCK` and
+   `ALLOWED_PATH` to *all* files, so any PR containing one file with computed dynamic imports
+   made unrelated rules incomplete. Applicability is now per-kind.
+
+One design point worth recording: a contract **version bump alone does not change the content
+hash** (tested). Version is tracked as evidence of *which* page revision was approved; the hash
+tracks *semantics*. Conflating them would invalidate every snapshot on a page resave.
+
+### Tier assignment (D12) — as implemented
+
+| Tier | Kinds | Why |
+|---|---|---|
+| A (enforceable) | `FORBID_IMPORT`, `PROTECTED_PATH`, `ALLOWED_PATH`, `DEPENDENCY_RESTRICTION`, `API_CONTRACT_LOCK` | A changed-file check is sound: a violation found is real, and absence is meaningful for forbid/protect/lock kinds |
+| B (declared, never blocks) | `REQUIRE_IMPORT`, `REQUIRED_AUDIT_CALL`, `APPROVAL_REQUIRED` | Absence of evidence in changed files is not evidence of absence (barrel re-exports, conditionals, reviewer state outside the diff) |
+
+`validateRule` refuses a Tier B rule set to `BLOCKING`. The count is 5/8, which clears the
+plan's "cut to those six" kill criterion.
+
+---
+
 ## BLOCKED — not yet run
 
 | Item | Why blocked | What unblocks it |
