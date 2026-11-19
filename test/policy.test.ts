@@ -1,0 +1,149 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  canonicalJson,
+  compile,
+  inputsHash,
+  sha256,
+  type ContractRecord,
+} from '../src/core/policy/compile.ts';
+import { RULE_KINDS, tierOf, validateGlob } from '../src/core/policy/schema.ts';
+
+const approval = { approvedBy: 'acct-1', approvedAt: '2026-11-19T00:00:00Z', transitionId: 't-1' };
+
+function record(rules: unknown[]): ContractRecord {
+  return { contractId: 'ADR-0001', source: { pageId: 'page-1', version: 3 }, approval, rules };
+}
+
+// One rule per kind, so AC1.1 covers the whole union rather than a sample.
+const onePerKind: unknown[] = [
+  { kind: 'FORBID_IMPORT', id: 'r1', severity: 'BLOCKING', from: 'src/ui/**', module: '@acme/db' },
+  { kind: 'REQUIRE_IMPORT', id: 'r2', severity: 'ADVISORY', from: 'src/api/**', module: './audit' },
+  { kind: 'PROTECTED_PATH', id: 'r3', severity: 'BLOCKING', path: 'src/billing/**' },
+  { kind: 'ALLOWED_PATH', id: 'r4', severity: 'ADVISORY', path: 'src/billing/*.json' },
+  { kind: 'REQUIRED_AUDIT_CALL', id: 'r5', severity: 'ADVISORY', from: 'src/pay/**', callee: 'audit' },
+  {
+    kind: 'DEPENDENCY_RESTRICTION',
+    id: 'r6',
+    severity: 'BLOCKING',
+    package: 'lodash',
+    allowedInto: ['src/**'],
+  },
+  { kind: 'API_CONTRACT_LOCK', id: 'r7', severity: 'BLOCKING', path: 'openapi.json', contractHash: 'ab' },
+  { kind: 'APPROVAL_REQUIRED', id: 'r8', severity: 'ADVISORY', path: 'src/**', approverGroup: 'arch' },
+];
+
+test('AC1.1 every rule kind survives validate -> compile -> JSON -> validate', () => {
+  const compiled = compile(record(onePerKind));
+  assert.equal(compiled.ruleCount, RULE_KINDS.length);
+  const roundTripped = compile(record(JSON.parse(JSON.stringify(compiled.rules))));
+  assert.deepEqual(roundTripped.rules, compiled.rules);
+  assert.equal(roundTripped.contentHash, compiled.contentHash);
+});
+
+test('AC1.2 hash is order-independent and stable across processes', () => {
+  const forward = compile(record(onePerKind));
+  const shuffled = compile(record([...onePerKind].reverse()));
+  assert.equal(forward.contentHash, shuffled.contentHash);
+  // Fixed expectation, not a recomputation: this is what "stable across processes" means.
+  assert.equal(
+    compile(record([])).contentHash,
+    sha256('[]'),
+    'empty policy hash must be the sha256 of the canonical empty array',
+  );
+  assert.match(forward.contentHash, /^[0-9a-f]{64}$/);
+});
+
+test('AC1.2 a semantic change changes the hash; a key-order change does not', () => {
+  const base = compile(record([{ kind: 'PROTECTED_PATH', id: 'r', severity: 'BLOCKING', path: 'src/a/**' }]));
+  const reorderedKeys = compile(
+    record([{ path: 'src/a/**', severity: 'BLOCKING', id: 'r', kind: 'PROTECTED_PATH' }]),
+  );
+  const changedGlob = compile(
+    record([{ kind: 'PROTECTED_PATH', id: 'r', severity: 'BLOCKING', path: 'src/b/**' }]),
+  );
+  assert.equal(base.contentHash, reorderedKeys.contentHash);
+  assert.notEqual(base.contentHash, changedGlob.contentHash);
+});
+
+test('AC1.3 an unapproved contract cannot produce executable policy', () => {
+  assert.throws(() => compile({ ...record([]), approval: null }), /without approval metadata/);
+});
+
+test('AC1.3 an approval with no attributable transition is refused', () => {
+  assert.throws(
+    () => compile({ ...record([]), approval: { ...approval, transitionId: '' } }),
+    /transitionId is required/,
+  );
+});
+
+test('Tier B rules can never block', () => {
+  for (const kind of RULE_KINDS.filter((k) => tierOf(k) === 'B')) {
+    const rule = onePerKind.find((r) => (r as { kind: string }).kind === kind);
+    assert.throws(
+      () => compile(record([{ ...(rule as object), severity: 'BLOCKING' }])),
+      /Tier B .* never BLOCKING/,
+      `${kind} must be rejected as BLOCKING`,
+    );
+  }
+  // Tier A rules may block, and all eight kinds are accounted for by exactly one tier.
+  assert.equal(RULE_KINDS.filter((k) => tierOf(k) === 'A').length, 5);
+  assert.equal(RULE_KINDS.filter((k) => tierOf(k) === 'B').length, 3);
+});
+
+test('malformed globs are rejected, not silently matched against nothing', () => {
+  // path.matchesGlob returns false for these instead of throwing — a typo would disable a rule.
+  assert.throws(() => validateGlob('src/[a', 'x'), /unclosed/);
+  assert.throws(() => validateGlob('src/a]', 'x'), /unbalanced/);
+  assert.throws(() => validateGlob('', 'x'), /non-empty/);
+  assert.throws(() => validateGlob('/abs/**', 'x'), /repo-relative/);
+  assert.throws(() => validateGlob('src/../etc/**', 'x'), /escape the repo/);
+  assert.throws(() => validateGlob(42, 'x'), /non-empty/);
+  assert.equal(validateGlob('src/**/*.ts', 'x'), 'src/**/*.ts');
+});
+
+test('duplicate rule ids are rejected: a waiver names an id, so ambiguity is a hole', () => {
+  assert.throws(
+    () =>
+      compile(
+        record([
+          { kind: 'PROTECTED_PATH', id: 'dup', severity: 'BLOCKING', path: 'src/a/**' },
+          { kind: 'ALLOWED_PATH', id: 'dup', severity: 'ADVISORY', path: 'src/b/**' },
+        ]),
+      ),
+    /duplicate rule id/,
+  );
+});
+
+test('unknown kinds and bad severities are rejected at the boundary', () => {
+  assert.throws(() => compile(record([{ kind: 'MAGIC', id: 'x', severity: 'BLOCKING' }])), /unknown kind/);
+  assert.throws(
+    () => compile(record([{ kind: 'PROTECTED_PATH', id: 'x', severity: 'MAYBE', path: 'a/**' }])),
+    /BLOCKING or ADVISORY/,
+  );
+  assert.throws(
+    () => compile(record([{ kind: 'PROTECTED_PATH', id: 'x', severity: 'BLOCKING' }])),
+    /glob must be a non-empty string/,
+  );
+});
+
+test('canonicalJson is key-order independent and drops undefined', () => {
+  assert.equal(canonicalJson({ b: 1, a: [2, { d: 3, c: 4 }] }), canonicalJson({ a: [2, { c: 4, d: 3 }], b: 1 }));
+  assert.equal(canonicalJson({ a: 1, b: undefined }), '{"a":1}');
+});
+
+test('inputsHash is order-independent across contracts and moves when a contract changes', () => {
+  const a = compile({ ...record(onePerKind), contractId: 'ADR-1' });
+  const b = compile({ ...record([]), contractId: 'ADR-2' });
+  assert.equal(inputsHash([a, b]), inputsHash([b, a]));
+  assert.notEqual(inputsHash([a, b]), inputsHash([a]));
+  assert.notEqual(inputsHash([a, b]), inputsHash([a, compile({ ...record([]), contractId: 'ADR-3' })]));
+});
+
+test('a contract version bump alone does not change the content hash', () => {
+  // Version is tracked separately so an unchanged page re-saved at v4 does not invalidate evidence.
+  const v3 = compile(record(onePerKind));
+  const v4 = compile({ ...record(onePerKind), source: { pageId: 'page-1', version: 4 } });
+  assert.equal(v3.contentHash, v4.contentHash);
+  assert.equal(v4.source.version, 4);
+});

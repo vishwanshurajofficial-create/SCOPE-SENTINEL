@@ -72,15 +72,54 @@ The merge-check reference page was fetched and read in full on 2026-11-19. Findi
 
 ---
 
+## 2026-11-19 — M0 closed locally, deploy BLOCKED
+
+Resumed after the earlier run was cut short by tool outages. Everything below was run just now.
+
+```
+$ node -v                                    → v24.21.0            (LOCAL)
+$ npm run check                              → exit 0              (LOCAL)
+  typecheck: tsc --noEmit, 0 errors
+  tests:     6 pass, 0 fail
+  validate:  manifest VALID against @forge/manifest full schema
+             self-check: invalid trigger correctly rejected
+$ npx --yes node@24.22.1 ./node_modules/@forge/cli/out/bin/cli.js whoami
+  → Error: Not logged in. If a local keychain is available, run forge login, otherwise set
+    environment variables ... (go.atlassian.com/dac/platform/forge/getting-started)
+$ npx --yes node@24.22.1 ./node_modules/@forge/cli/out/bin/cli.js lint
+  → Error: Not logged in.  (same — lint authenticates before it reads the manifest)
+```
+
+**The Forge CLI runs correctly under the pinned Node (24.22.1).** The earlier Node-floor blocker is gone;
+what remains is authentication, which is the user's to give. `forge lint` is *not* an offline check: it
+authenticates first, so it cannot substitute for `npm run validate`.
+
+### Fix made this session
+
+`handler` logged with `JSON.stringify` *outside* the `try`. A circular payload would throw there, so the
+explicit `{success:false}` response would never be produced — the guarantee rested on Bitbucket's
+"throw = failure" behaviour alone. The log now sits inside the `try`, and a test covers the circular
+payload. This matters beyond M0: the platform's throw-is-failure rule must never be the *only* thing
+producing a block.
+
+### Commit
+
+`15ae421` — M0: minimal Forge merge check that always blocks. Repository initialised here; it was not a
+git repository before.
+
+---
+
 ## BLOCKED — not yet run
 
 | Item | Why blocked | What unblocks it |
 |---|---|---|
-| `forge lint` result | Local Node below CLI floor; retry under 24.22.1 was interrupted by tool outages on this machine | rerun the command above |
-| `forge deploy` | Requires Atlassian login (interactive) and an app id | user authorises `forge login` |
+| `forge lint` result | CLI authenticates first; not logged in | user runs `forge login` |
+| `forge register` / `forge deploy` | Not logged in; app id is still the placeholder | user authorises login |
 | Install into a workspace | No admin Bitbucket workspace available | user provides one |
 | Required merge check blocks a real merge (U1) | Same | same |
 | Invocation payload from the real runtime (confirms V8 in situ) | Needs a deploy | deploy |
 | Per-invocation wall-clock and bundle size (U2, U3, U17) | Needs a deploy | deploy |
+| Premium entitlement for Required checks (U1) | Not testable without a workspace | workspace + Premium |
 
 Nothing above is reported as passing.
+
