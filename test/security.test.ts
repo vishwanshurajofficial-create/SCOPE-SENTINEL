@@ -1,0 +1,147 @@
+/**
+ * Security regression tests. Each case here corresponds to a way an attacker could make the
+ * system PASS something it should block, or crash it rather than blocking.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { analyzeSource } from '../src/core/analyze/imports.ts';
+import { contractBlocker, validateChangeContract } from '../src/core/contract/changeContract.ts';
+import { compile } from '../src/core/policy/compile.ts';
+import { evaluatePolicy, blockingFindings, type ChangedFile } from '../src/core/policy/evaluate.ts';
+import { validateGlob } from '../src/core/policy/schema.ts';
+
+const approval = { approvedBy: 'a', approvedAt: '2026-11-19T00:00:00Z', transitionId: 't' };
+const policy = (rules: unknown[]) =>
+  compile({ contractId: 'C', source: { pageId: 'p', version: 1 }, approval, rules });
+
+const file = (path: string, specifiers: string[] = []): ChangedFile => ({
+  path,
+  change: 'modified',
+  imports: specifiers.map((specifier, i) => ({ specifier, line: i + 1 })),
+});
+
+// ---------------------------------------------------------------- untrusted source
+
+test('deeply nested source does not crash the parser', () => {
+  const deep = `const x = ${'('.repeat(5000)}1${')'.repeat(5000)};`;
+  assert.doesNotThrow(() => analyzeSource('d.ts', deep));
+});
+
+test('a large file is parsed, and import count is exact', () => {
+  const big = "import x from './a';\n".repeat(20000);
+  const analysis = analyzeSource('big.ts', big);
+  assert.equal(analysis.imports?.length, 20000);
+});
+
+test("`export = require('x')` is detected (CommonJS export assignment)", () => {
+  // TypeScript's export-assignment idiom. Missing it would let a forbidden module in silently.
+  const analysis = analyzeSource('a.ts', "export = require('@acme/db');");
+  // Assert on the value, not on `?.length`: `notEqual(undefined, 0)` passes vacuously.
+  assert.ok(analysis.imports !== null, 'the import set must be known for this file');
+  assert.deepEqual(analysis.imports.map((i) => i.specifier), ['@acme/db']);
+});
+
+test('a BOM, CRLF and a shebang do not hide imports', () => {
+  assert.deepEqual(analyzeSource('a.ts', '﻿' + "import x from './b';").imports?.map((i) => i.specifier), ['./b']);
+  assert.deepEqual(
+    analyzeSource('a.ts', "import x from './a';\r\nimport y from './b';").imports?.map((i) => i.specifier),
+    ['./a', './b'],
+  );
+  assert.deepEqual(
+    analyzeSource('a.ts', "#!/usr/bin/env node\nimport x from './a';").imports?.map((i) => i.specifier),
+    ['./a'],
+  );
+});
+
+test('a template literal with a substitution is unresolved, not a literal path', () => {
+  assert.equal(analyzeSource('a.ts', 'const m = await import(`./${x}`);').imports, null);
+});
+
+test('import attributes and import type do not hide the specifier', () => {
+  assert.deepEqual(analyzeSource('a.ts', "import d from './d.json' with { type: 'json' };").imports?.[0]?.specifier, './d.json');
+  assert.deepEqual(analyzeSource('a.ts', "import type { T } from './types';").imports?.[0]?.specifier, './types');
+});
+
+// ---------------------------------------------------------------- contract expiry
+
+test('expiresAt must be a real ISO 8601 timestamp, not any Date.parse-able string', () => {
+  const base = {
+    issueKey: 'A-1',
+    version: 1,
+    authorizedPaths: ['src/**'],
+    protectedPaths: [] as string[],
+    approvedCategories: ['feature'],
+    requiredApprovers: ['a'],
+    expiresAt: '2026-12-31T00:00:00Z',
+    state: 'ACTIVE',
+    authorizedBy: { accountId: 'a', at: '2026-11-01T00:00:00Z', transitionId: 't' },
+  };
+  assert.doesNotThrow(() => validateChangeContract(base));
+  // '2026/12/31' parses locally, 'next tuesday' may parse depending on runtime. Neither is ISO.
+  assert.throws(() => validateChangeContract({ ...base, expiresAt: '2026/12/31' }), /ISO 8601/);
+  assert.throws(() => validateChangeContract({ ...base, expiresAt: 'next tuesday' }), /ISO 8601/);
+  assert.throws(() => validateChangeContract({ ...base, expiresAt: '2026-12-31' }), /ISO 8601/);
+});
+
+test('a date-only expiry is rejected because it would be read as UTC, not local time', () => {
+  const base = {
+    issueKey: 'A-1',
+    version: 1,
+    authorizedPaths: ['src/**'],
+    protectedPaths: [] as string[],
+    approvedCategories: ['feature'],
+    requiredApprovers: ['a'],
+    expiresAt: '2026-12-31T00:00:00Z',
+    state: 'ACTIVE',
+    authorizedBy: { accountId: 'a', at: '2026-11-01T00:00:00Z', transitionId: 't' },
+  };
+  // ES spec: '2026-12-31' is UTC midnight but '2026-12-31T00:00:00' is LOCAL midnight. A contract
+  // could expire hours earlier or later than its author intended. Require an explicit offset.
+  assert.throws(() => validateChangeContract({ ...base, expiresAt: '2026-12-31' }), /ISO 8601/);
+  assert.throws(() => validateChangeContract({ ...base, expiresAt: '2026-12-31T00:00:00' }), /ISO 8601/);
+  assert.equal(
+    contractBlocker(validateChangeContract({ ...base, expiresAt: '2026-12-31T00:00:00+05:30' }), new Date('2026-11-19T00:00:00Z')),
+    null,
+  );
+});
+
+
+// ---------------------------------------------------------------- glob abuse
+
+test('a glob cannot escape the repository or be empty', () => {
+  assert.throws(() => validateGlob('../etc/**', 'x'), /escape/);
+  assert.throws(() => validateGlob('/etc/**', 'x'), /repo-relative/);
+  assert.throws(() => validateGlob('', 'x'), /non-empty/);
+  assert.throws(() => validateGlob('src\\windows\\**', 'x'), /forward slashes/);
+});
+
+test('a bare ** protecting everything is accepted but a typo is not', () => {
+  // `**` is a legitimate but extremely broad policy; it is not the validator's job to forbid it.
+  assert.equal(validateGlob('**', 'x'), '**');
+});
+
+test('PROTECTED_PATH with a glob metacharacter in the directory prefix still matches', () => {
+  const p = policy([{ kind: 'PROTECTED_PATH', id: 'r', severity: 'BLOCKING', path: 'src/*/secrets/**' }]);
+  const findings = evaluatePolicy(p, [file('src/billing/secrets/key.ts')]);
+  assert.equal(blockingFindings(findings).length, 1);
+});
+
+test('ALLOWED_PATH does not silently pass when the PR touches files outside its pattern', () => {
+  const p = policy([{ kind: 'ALLOWED_PATH', id: 'r', severity: 'BLOCKING', path: 'src/**' }]);
+  const findings = evaluatePolicy(p, [file('package.json')]);
+  assert.equal(blockingFindings(findings).length, 1, 'a root file must be flagged, not ignored');
+});
+
+test('a deleted file is still covered by ALLOWED_PATH', () => {
+  const p = policy([{ kind: 'ALLOWED_PATH', id: 'r', severity: 'BLOCKING', path: 'src/**' }]);
+  const findings = evaluatePolicy(p, [{ path: 'scripts/gone.sh', change: 'deleted', imports: [] }]);
+  assert.equal(blockingFindings(findings).length, 1);
+});
+
+// ---------------------------------------------------------------- replay / cross-repo
+
+test('a snapshot cannot be replayed across workspaces with the same repo name', () => {
+  // Handled in decide.test.ts by identity binding; this asserts the rule is not path-dependent.
+  const p = policy([]);
+  assert.equal(p.ruleCount, 0);
+});

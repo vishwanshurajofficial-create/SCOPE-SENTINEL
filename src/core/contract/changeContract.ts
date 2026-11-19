@@ -33,6 +33,21 @@ export interface JiraChangeContract {
   authorizedBy: { accountId: string; at: string; transitionId: string };
 }
 
+/** Strict ISO 8601 with an explicit zone. `Date.parse` alone accepts '2026/12/31' and 'next tuesday'. */
+const ISO_8601 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+
+/**
+ * An expiry without a zone is ambiguous: ES parses `2026-12-31` as UTC but
+ * `2026-12-31T00:00:00` as *local* time, so the same string expires hours apart on different
+ * machines. A governance deadline must not depend on the reader's timezone.
+ */
+export function requireIsoInstant(value: unknown, where: string): string {
+  if (typeof value !== 'string' || !ISO_8601.test(value) || Number.isNaN(Date.parse(value))) {
+    throw new Error(`${where}: must be an ISO 8601 timestamp with an explicit zone, got ${JSON.stringify(value)}`);
+  }
+  return value;
+}
+
 function strings(value: unknown, where: string, allowEmpty = false): string[] {
   if (!Array.isArray(value) || (!allowEmpty && value.length === 0)) {
     throw new Error(`${where}: must be ${allowEmpty ? 'an' : 'a non-empty'} array`);
@@ -70,6 +85,7 @@ export function validateChangeContract(input: unknown): JiraChangeContract {
   if (typeof c.expiresAt !== 'string' || Number.isNaN(Date.parse(c.expiresAt))) {
     throw new Error(`${where}: expiresAt is mandatory and must be an ISO 8601 timestamp`);
   }
+  const expiresAt = requireIsoInstant(c.expiresAt, `${where}: expiresAt`);
   if (c.state !== 'ACTIVE' && c.state !== 'EXPIRED' && c.state !== 'REVOKED') {
     throw new Error(`${where}: state must be ACTIVE, EXPIRED or REVOKED`);
   }
@@ -95,6 +111,7 @@ export function validateChangeContract(input: unknown): JiraChangeContract {
   if (typeof authorizedBy.at !== 'string' || Number.isNaN(Date.parse(authorizedBy.at))) {
     throw new Error(`${where}: authorizedBy.at must be an ISO 8601 timestamp`);
   }
+  const authorizedAt = requireIsoInstant(authorizedBy.at, `${where}: authorizedBy.at`);
 
   return {
     issueKey: c.issueKey,
@@ -107,11 +124,11 @@ export function validateChangeContract(input: unknown): JiraChangeContract {
     ),
     approvedCategories: categories as ChangeCategory[],
     requiredApprovers: strings(c.requiredApprovers, `${where}.requiredApprovers`),
-    expiresAt: c.expiresAt,
+    expiresAt,
     state: c.state,
     authorizedBy: {
       accountId: authorizedBy.accountId,
-      at: authorizedBy.at,
+      at: authorizedAt,
       transitionId: authorizedBy.transitionId,
     },
   };

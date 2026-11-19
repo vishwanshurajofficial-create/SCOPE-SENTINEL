@@ -65,6 +65,11 @@ export function validateGlob(glob: unknown, where: string): PathGlob {
   if (glob.startsWith('/')) {
     throw new Error(`${where}: glob must be repo-relative, got "${glob}"`);
   }
+  // A backslash is a path separator on Windows and an escape elsewhere; either reading is a
+  // different glob than the author wrote, so it is refused rather than guessed at.
+  if (glob.includes('\\')) {
+    throw new Error(`${where}: glob must use forward slashes only, got "${glob}"`);
+  }
   if (glob.split('/').includes('..')) {
     throw new Error(`${where}: glob must not escape the repo, got "${glob}"`);
   }

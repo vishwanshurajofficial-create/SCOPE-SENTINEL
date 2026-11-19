@@ -38,7 +38,18 @@ function literalSpecifier(node: ts.Expression): string | null {
 }
 
 export function analyzeSource(path: string, text: string): FileAnalysis {
-  const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
+  let source: ts.SourceFile;
+  try {
+    source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
+  } catch (error) {
+    // Deeply nested input can exhaust the parser's own stack (RangeError). Callers run inside a
+    // serverless function on attacker-supplied files, so this must read as "cannot tell", not crash.
+    return {
+      imports: null,
+      unresolved: [],
+      parseErrors: [{ line: 0, reason: `parser aborted: ${error instanceof Error ? error.message : 'unknown'}` }],
+    };
+  }
 
   // `parseDiagnostics` is an internal field the public typings omit, and it is the only way to
   // learn about syntax errors without building a full Program. The "parse error" test is the
