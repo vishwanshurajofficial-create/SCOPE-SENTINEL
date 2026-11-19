@@ -57,8 +57,17 @@ function verdict(rule: Rule, status: Status, detail: string, extra?: { path?: st
 function matches(path: string, glob: string): boolean {
   if (matchesGlob(path, glob)) return true;
   // "src/billing/**" must also protect a file that replaces the directory itself, or deleting the
-  // directory and adding a file of the same name bypasses the protection silently.
-  return glob.endsWith('/**') && path === glob.slice(0, -3);
+  // directory and adding a file of the same name bypasses the protection silently. The prefix is
+  // matched as a glob, not by string equality: "src/*/secrets/**" must cover "src/billing/secrets".
+  return glob.endsWith('/**') && matchesGlob(path, glob.slice(0, -3));
+}
+
+/**
+ * A package ban must cover its subpaths: `@acme/db` is the same dependency as `@acme/db/internal`.
+ * Scoped and unscoped packages both stop at the next slash after the package name.
+ */
+function samePackage(specifier: string, module: string): boolean {
+  return specifier === module || specifier.startsWith(`${module}/`);
 }
 
 /** The files a rule is about. Getting this wrong makes a rule INCOMPLETE on unrelated changes. */
@@ -88,7 +97,9 @@ function undecidable(rule: Rule, files: readonly ChangedFile[]): string | null {
   const scope = appliesTo(rule, files);
   if (scope.length === 0) return null;
   if (rule.kind === 'FORBID_IMPORT' || rule.kind === 'DEPENDENCY_RESTRICTION') {
-    const unresolved = scope.filter((file) => file.imports === null);
+    // `undefined` is a boundary violation, not "imports nothing": ChangedFile comes from the
+    // adapter layer unvalidated, and reading it as an empty list is a silent pass.
+    const unresolved = scope.filter((file) => file.imports === null || file.imports === undefined);
     if (unresolved.length > 0) {
       return `imports unresolved in ${unresolved.map((file) => file.path).join(', ')}`;
     }
@@ -128,7 +139,7 @@ function evaluateRule(rule: Rule, files: readonly ChangedFile[]): Verdict[] {
       if (gap) return [verdict(rule, 'INCOMPLETE', gap)];
       for (const file of appliesTo(rule, files)) {
         for (const imported of file.imports ?? []) {
-          if (imported.specifier === rule.module) {
+          if (samePackage(imported.specifier, rule.module)) {
             out.push(verdict(rule, 'VIOLATION', `imports "${rule.module}"`, { path: file.path, line: imported.line }));
           }
         }
@@ -142,7 +153,7 @@ function evaluateRule(rule: Rule, files: readonly ChangedFile[]): Verdict[] {
       for (const file of appliesTo(rule, files)) {
         if (rule.allowedInto.some((glob) => matches(file.path, glob))) continue;
         for (const imported of file.imports ?? []) {
-          if (imported.specifier === rule.package) {
+          if (samePackage(imported.specifier, rule.package)) {
             out.push(
               verdict(rule, 'VIOLATION', `"${rule.package}" used outside its allowed locations`, {
                 path: file.path,
@@ -183,9 +194,14 @@ function evaluateRule(rule: Rule, files: readonly ChangedFile[]): Verdict[] {
 }
 
 export function evaluatePolicy(policy: CompiledPolicy, files: readonly ChangedFile[]): Verdict[] {
-  return policy.rules
-    .filter((rule) => tierOf(rule.kind) === 'A')
-    .flatMap((rule) => evaluateRule(rule, files));
+  const rules = policy.rules.filter((rule) => tierOf(rule.kind) === 'A');
+  // An empty list is indistinguishable from a failed diff enumeration, and a real PR always changes
+  // at least one file. Reading "no facts" as "no violations" is the silent pass this module exists
+  // to prevent, so it is reported as INCOMPLETE for every rule rather than as a clean pass.
+  if (files.length === 0) {
+    return rules.map((rule) => verdict(rule, 'INCOMPLETE', 'no changed files were enumerated'));
+  }
+  return rules.flatMap((rule) => evaluateRule(rule, files));
 }
 
 /**

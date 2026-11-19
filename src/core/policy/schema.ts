@@ -82,6 +82,26 @@ export function validateGlob(glob: unknown, where: string): PathGlob {
     }
   }
   if (open.length > 0) throw new Error(`${where}: unclosed "${open[0]}" in glob "${glob}"`);
+
+  // A glob that cannot match anything is a rule that silently never fires, and Node's matchesGlob
+  // returns false for these instead of throwing. Refuse them here, where the author still sees it.
+  if (glob.endsWith('/')) {
+    throw new Error(`${where}: glob must not end with "/", got "${glob}"`);
+  }
+  for (const group of glob.matchAll(/\[([^\]]*)\]|\{([^}]*)\}/g)) {
+    const characterClass = group[1];
+    const inner = characterClass ?? group[2] ?? '';
+    if (inner.length === 0) {
+      throw new Error(`${where}: empty class "${group[0]}" in glob "${glob}" matches nothing`);
+    }
+    if (characterClass !== undefined) {
+      for (const range of characterClass.matchAll(/(.)-(.)/g)) {
+        if (range[1]!.codePointAt(0)! > range[2]!.codePointAt(0)!) {
+          throw new Error(`${where}: reversed range "${range[0]}" in glob "${glob}" matches nothing`);
+        }
+      }
+    }
+  }
   return glob;
 }
 

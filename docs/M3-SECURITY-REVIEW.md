@@ -167,7 +167,71 @@ that `{a: 1}` and `{a: null}` differ.
 
 ---
 
-## Verified-as-correct (tested, not assumed)
+## Second pass — delegated adversarial audit of the M1 policy core
+
+The audits below were run against the code as fixed above, by an independent reviewer instructed to
+find false negatives. Each was reproduced before it was fixed.
+
+### C12 — CRITICAL — `validateGlob` accepted globs that match nothing (FIXED)
+
+The validator checked bracket *pairing* but never *content*. All of these were accepted and then
+matched no path at all:
+
+| Accepted glob | Effect |
+|---|---|
+| `src/[]/**` | empty character class — matches nothing |
+| `src/{}/**` | empty alternation — matches nothing |
+| `src/[z-a]/**` | reversed range — matches nothing |
+| `src/**/` | trailing slash — matches nothing |
+
+Reproduced: `PROTECTED_PATH path:'src/[]/**'` with a changed file `src/billing/x.ts` produced zero
+findings and zero blocking findings, so the decision could PASS. This is the same silent-pass class
+as the unclosed-bracket defect, which had been "fixed" by pairing checks that did not go far enough.
+
+Fix: `validateGlob` rejects empty classes/alternations, reversed ranges and trailing slashes. Valid
+classes (`[a-z]`) and alternations (`{a,b}`) still pass.
+
+### C13 — HIGH — Directory-replacement bypass survived for metacharacter prefixes (FIXED)
+
+`matches()` added a fallback so `src/billing/**` covers a file named `src/billing`, but compared the
+prefix by **string equality**. For `src/*/secrets/**` the prefix is the literal text `src/*`, so a
+file added at `src/billing/secrets` was not covered. Reproduced: zero findings for a protected path.
+
+Fix: the prefix is matched **as a glob**. Regression test adds a file exactly at the protected
+directory for a metacharacter prefix.
+
+### C14 — MEDIUM — `imports: undefined` read as "imports nothing" (FIXED)
+
+`undecidable()` tested `=== null`; the loops used `?? []`. A `ChangedFile` with `imports` absent — an
+adapter bug, not a legitimate state — therefore produced zero findings instead of INCOMPLETE.
+
+Fix: `undefined` is treated as unresolved. `ChangedFile` remains an unvalidated boundary by design
+(the adapter is responsible), but the evaluator no longer fails open on it.
+
+### C15 — MEDIUM — `FORBID_IMPORT` did not cover subpaths (FIXED)
+
+`import specifier === rule.module` meant banning `@acme/db` still permitted `@acme/db/internal`.
+Both import the same package.
+
+Fix: `samePackage()` — exact match or `module + '/'` prefix. A lookalike such as `@acme/dbx` is
+still not matched. Applied to `DEPENDENCY_RESTRICTION` as well.
+
+### C16 — MEDIUM — An empty changed-file list passed as "no violations" (FIXED)
+
+`evaluatePolicy(policy, [])` returned `[]` for every rule. A failed or empty diff enumeration was
+therefore indistinguishable from "this PR changed nothing", and the decision could PASS.
+
+Fix: zero changed files yields one `INCOMPLETE` verdict per Tier A rule.
+
+### INFORMATIONAL — accepted, not changed
+
+- `[]]` is a valid character class for `]` and is *rejected* by `validateGlob`. This fails closed
+  (the policy author sees an error), so it is left as-is.
+- `DEPENDENCY_RESTRICTION` is over-scoped: one unresolved file anywhere makes the rule INCOMPLETE,
+  even outside `allowedInto`. Over-blocking, not a hole.
+- `contentHash: ''` is rejected by `requireString`; `contentHash: undefined` yields INCOMPLETE, never
+  VERIFIED; `contentHash: null` is a VIOLATION. Checked, no defect.
+
 
 | Property | Evidence |
 |---|---|

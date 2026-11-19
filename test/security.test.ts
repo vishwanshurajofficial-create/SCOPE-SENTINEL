@@ -138,6 +138,53 @@ test('a deleted file is still covered by ALLOWED_PATH', () => {
   assert.equal(blockingFindings(findings).length, 1);
 });
 
+// ---------------------------------------------------------------- inert globs
+
+test('globs that can never match are rejected, not silently inert', () => {
+  // Node's matchesGlob returns false for all of these, so an accepted glob means a rule that
+  // never fires — the same silent-pass class as an unclosed bracket.
+  for (const inert of ['src/[]/**', 'src/{}/**', 'src/[z-a]/**', 'src/**/']) {
+    assert.throws(() => validateGlob(inert, 'x'), /matches nothing|must not end with/, `${inert} must be rejected`);
+  }
+  // Valid classes and ranges still pass.
+  assert.equal(validateGlob('src/[a-z]/*.ts', 'x'), 'src/[a-z]/*.ts');
+  assert.equal(validateGlob('src/{a,b}/*.ts', 'x'), 'src/{a,b}/*.ts');
+});
+
+test('a metacharacter prefix still protects the directory it replaces', () => {
+  // "src/*/secrets/**" must cover a file that replaces src/billing/secrets itself.
+  const p = policy([{ kind: 'PROTECTED_PATH', id: 'r', severity: 'BLOCKING', path: 'src/*/secrets/**' }]);
+  const findings = evaluatePolicy(p, [{ path: 'src/billing/secrets', change: 'added', imports: [] }]);
+  assert.equal(blockingFindings(findings).length, 1);
+});
+
+// ---------------------------------------------------------------- unvalidated boundary
+
+test('imports: undefined is INCOMPLETE, not "imports nothing"', () => {
+  // ChangedFile crosses an unvalidated adapter boundary; `undefined` must not read as an empty set.
+  const p = policy([{ kind: 'FORBID_IMPORT', id: 'r', severity: 'BLOCKING', from: 'src/ui/**', module: '@acme/db' }]);
+  const file = { path: 'src/ui/a.ts', change: 'modified' } as unknown as ChangedFile;
+  const findings = evaluatePolicy(p, [file]);
+  assert.equal(blockingFindings(findings).length, 0, 'INCOMPLETE is not itself a blocking finding');
+  assert.equal(findings[0]?.status, 'INCOMPLETE');
+  assert.equal(findings.some((v) => v.status === 'VERIFIED'), false, 'it must not read as satisfied');
+});
+
+test('a package ban covers subpath imports', () => {
+  const p = policy([{ kind: 'FORBID_IMPORT', id: 'r', severity: 'BLOCKING', from: 'src/ui/**', module: '@acme/db' }]);
+  const findings = evaluatePolicy(p, [file('src/ui/a.ts', ['@acme/db/internal', '@acme/db'])]);
+  assert.equal(blockingFindings(findings).length, 2);
+  // A different package with the same prefix must not be caught.
+  const unrelated = evaluatePolicy(p, [file('src/ui/a.ts', ['@acme/dbx'])]);
+  assert.equal(blockingFindings(unrelated).length, 0);
+});
+
+test('an empty changed-file list is INCOMPLETE, not a clean pass', () => {
+  const p = policy([{ kind: 'PROTECTED_PATH', id: 'r', severity: 'BLOCKING', path: 'src/**' }]);
+  const findings = evaluatePolicy(p, []);
+  assert.equal(findings[0]?.status, 'INCOMPLETE', 'a failed diff enumeration must not look like no changes');
+});
+
 // ---------------------------------------------------------------- replay / cross-repo
 
 test('a snapshot cannot be replayed across workspaces with the same repo name', () => {
