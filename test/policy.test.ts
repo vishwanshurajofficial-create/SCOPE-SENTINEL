@@ -132,6 +132,31 @@ test('canonicalJson is key-order independent and drops undefined', () => {
   assert.equal(canonicalJson({ a: 1, b: undefined }), '{"a":1}');
 });
 
+test('canonicalJson refuses values JSON would silently conflate', () => {
+  // JSON.stringify(NaN) is "null" and [undefined] joins to "", so each pair would hash identically.
+  // Two different policies with the same content hash is a preimage on the control that gates merges.
+  assert.throws(() => canonicalJson({ a: NaN }), /not serialisable/);
+  assert.throws(() => canonicalJson({ a: Infinity }), /not serialisable/);
+  assert.throws(() => canonicalJson([undefined]), /not serialisable/);
+  assert.notEqual(canonicalJson({ a: 1 }), canonicalJson({ a: null }));
+});
+
+test('compile strips unknown rule fields, so a NaN cannot reach the hash', () => {
+  // validateRule rebuilds each rule from known fields only. That is why an unrecognised extra
+  // field is inert rather than a way to smuggle a value past the serialiser.
+  const withJunk = compile(
+    record([{ kind: 'PROTECTED_PATH', id: 'r', severity: 'BLOCKING', path: 'a/**', weird: NaN, sneaky: 'x' }]),
+  );
+  const clean = compile(record([{ kind: 'PROTECTED_PATH', id: 'r', severity: 'BLOCKING', path: 'a/**' }]));
+  assert.equal(withJunk.contentHash, clean.contentHash);
+  assert.deepEqual(withJunk.rules, clean.rules);
+  // And a typo in a required field is still a hard rejection, not a silently weaker rule.
+  assert.throws(
+    () => compile(record([{ kind: 'PROTECTED_PATH', id: 'r', severity: 'BLOCKING', pth: 'a/**' }])),
+    /glob must be a non-empty string/,
+  );
+});
+
 test('inputsHash is order-independent across contracts and moves when a contract changes', () => {
   const a = compile({ ...record(onePerKind), contractId: 'ADR-1' });
   const b = compile({ ...record([]), contractId: 'ADR-2' });
@@ -146,4 +171,20 @@ test('a contract version bump alone does not change the content hash', () => {
   const v4 = compile({ ...record(onePerKind), source: { pageId: 'page-1', version: 4 } });
   assert.equal(v3.contentHash, v4.contentHash);
   assert.equal(v4.source.version, 4);
+});
+
+test('a contract with a non-positive version or non-array rules is rejected', () => {
+  assert.throws(() => compile({ ...record([]), source: { pageId: 'p', version: 0 } }), /positive integer/);
+  assert.throws(() => compile({ ...record([]), source: { pageId: 'p', version: 1.5 } }), /positive integer/);
+  assert.throws(
+    () => compile({ ...record([]), rules: 'not-an-array' as unknown as unknown[] }),
+    /rules must be an array/,
+  );
+});
+
+test('DEPENDENCY_RESTRICTION requires a non-empty allowedInto', () => {
+  assert.throws(
+    () => compile(record([{ kind: 'DEPENDENCY_RESTRICTION', id: 'r', severity: 'BLOCKING', package: 'x', allowedInto: [] }])),
+    /allowedInto.*non-empty/,
+  );
 });

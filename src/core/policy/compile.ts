@@ -46,6 +46,12 @@ export interface CompiledPolicy {
  * so the object is rebuilt in key order rather than relying on insertion order.
  */
 export function canonicalJson(value: unknown): string {
+  // JSON.stringify maps NaN/Infinity to `null` and `undefined` to nothing, so different values
+  // would hash identically — a Second Preimage on a hash that decides merges. Refuse them instead.
+  if (value === undefined) throw new Error('canonicalJson: undefined is not serialisable');
+  if (typeof value === 'number' && !Number.isFinite(value)) {
+    throw new Error(`canonicalJson: ${value} is not serialisable`);
+  }
   if (value === null || typeof value !== 'object') return JSON.stringify(value);
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
   const entries = Object.entries(value as Record<string, unknown>)

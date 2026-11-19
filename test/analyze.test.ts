@@ -149,3 +149,21 @@ test('a contract with nothing protected is valid; an empty authorizedPaths is no
     'a contract that authorises nothing must be a mistake, not a silent blanket denial',
   );
 });
+
+test('every rejection in the contract trust boundary is exercised', () => {
+  const bad = [
+    [{ ...baseContract, issueKey: '' }, /issueKey is required/],
+    [{ ...baseContract, version: 0 }, /positive integer/],
+    [{ ...baseContract, state: 'MAYBE' }, /ACTIVE, EXPIRED or REVOKED/],
+    [{ ...baseContract, approvedCategories: [] }, /non-empty array/],
+    [{ ...baseContract, requiredApprovers: [''] }, /non-empty string/],
+    [{ ...baseContract, authorizedPaths: ['bad['] }, /unclosed/],
+    [{ ...baseContract, authorizedBy: null }, /authorizedBy is required/],
+    [{ ...baseContract, authorizedBy: { accountId: '', transitionId: 't', at: 'x' } }, /accountId is required/],
+    [{ ...baseContract, authorizedBy: { accountId: 'a', transitionId: 't', at: 'nope' } }, /ISO 8601/],
+    [{ ...baseContract, expiresAt: 42 }, /ISO 8601/],
+  ] as const;
+  for (const [input, expected] of bad) {
+    assert.throws(() => validateChangeContract(input), expected, `should reject ${JSON.stringify(input).slice(0, 60)}`);
+  }
+});

@@ -1,0 +1,251 @@
+# M3 Security Review — SCOPE-SENTINEL
+
+Date: 2026-11-19. Scope: `src/core/**` and `src/forge/mergeCheck.ts` as of commit `c0caec8`.
+Method: targeted adversarial testing (not a read-only review), plus a delegated audit of the M1
+policy core, plus direct probing of the M2 parser with hostile inputs.
+
+Every finding below was reproduced before it was fixed, and every fix has a regression test in
+`test/security.test.ts` or `test/decide.test.ts`. Nothing here is a hypothetical.
+
+**No finding in this document was verified against a deployed Forge runtime.** Everything is local.
+
+---
+
+## Findings
+
+### C1 — CRITICAL — Stack exhaustion on deeply nested source (FIXED)
+
+`analyzeSource` called `ts.createSourceFile` without a guard. Input such as
+`'('.repeat(5000) + '1' + ')'.repeat(5000)` makes the TypeScript parser exceed the call stack and
+throw `RangeError: Maximum call stack size exceeded`.
+
+Impact: the merge check runs inside a serverless function on attacker-controlled PR content. An
+uncaught throw becomes a platform failure, not a decision. The practical result was a crash rather
+than a block — and a crash is not a governed outcome even if Bitbucket treats it as a failure.
+
+Evidence: `test/security.test.ts` → *deeply nested source does not crash the parser* (failed with
+the RangeError before the fix).
+
+Fix: the parser call is wrapped; a parse abort returns `imports: null` plus a named parse error, so
+the file becomes `INCOMPLETE` and the decision blocks.
+
+Residual risk: this converts a crash into a block for *this* nesting shape. Very large files still
+consume proportional CPU. There is no per-file byte cap yet — see **OPEN-1**.
+
+---
+
+### C2 — HIGH — Ambiguous expiry timestamps (FIXED)
+
+`expiresAt` and `authorizedBy.at` were validated only with `Date.parse`, which accepts
+`'2026/12/31'`, `'next tuesday'` (in some engines) and — worse — treats `'2026-12-31'` as **UTC**
+midnight but `'2026-12-31T00:00:00'` as **local** midnight. The same authored expiry could therefore
+land hours earlier or later depending on the reader's timezone, and a contract could stay
+"ACTIVE" past the moment its author intended, or expire early.
+
+Impact: an authorization window is a security control. A timezone-dependent one is not a control.
+
+Evidence: `test/security.test.ts` → *expiresAt must be a real ISO 8601 timestamp* and *a date-only
+expiry is rejected*, both of which failed before the fix.
+
+Fix: `requireIsoInstant` — a strict regex demanding a full timestamp with an explicit `Z` or
+`±HH:MM` offset, applied to every instant field.
+
+---
+
+### C3 — HIGH — Snapshot identity not bound to the merge subject (FIXED)
+
+`decideMerge` verified that a snapshot was internally consistent but never checked **whose** work it
+described. A correctly-signed snapshot for another pull request, another repository, or an earlier
+commit of the same PR verified successfully and was read as an allow.
+
+Impact: this is precisely the invariant the mission forbids races from breaking — a stale analysis
+producing an allow. It was reachable without any race at all: a stale row left in storage was
+enough, because the cache key was never compared to the merge being attempted.
+
+Evidence: `test/decide.test.ts` → *a snapshot for another pull request, repo or workspace blocks* and
+*a snapshot for an older commit of the same PR blocks as stale*.
+
+Fix: `subject: { pr, sourceSha }` is now a required input; identity is compared before any other
+check. New reasons: `WRONG_SUBJECT`, `STALE_REVISION`.
+
+---
+
+### C4 — MEDIUM — Snapshot id was not deterministic (FIXED)
+
+`identityOf` hashed `analyzedAt` and `trigger.eventId`. Two analyses of identical inputs produced
+different ids, so the claim "a duplicate webhook is a harmless no-op write" was false: every retry
+wrote a new row.
+
+Impact: not a bypass, but it defeats deduplication and makes replay detection impossible to
+implement later on top of this schema.
+
+Fix: the hashed set is now explicit and documented in `snapshot.ts`. Provenance is excluded;
+decision-bearing fields are included.
+
+---
+
+### C5 — MEDIUM — `inputsHash` was recomputed rather than authenticated (FIXED)
+
+The hash input included `inputsHash(input.policies)` computed from the policies rather than the
+stored `inputsHash` field. Editing the stored field was therefore invisible to `verifySnapshot`.
+
+Impact: a tampered `inputsHash` would pass integrity verification and then be compared against live
+policy in the decision — which happened to still block, by luck of ordering rather than design.
+
+Fix: the stored `inputsHash` participates in the hash. `buildSnapshot` computes it once, so the two
+cannot disagree.
+
+---
+
+### C6 — MEDIUM — Verdict order changed the snapshot id (FIXED)
+
+Findings are a set, but they were hashed as an ordered array. Reordering the same findings produced
+a different id.
+
+Impact: idempotency broke for any analyser change that altered traversal order, producing spurious
+re-analysis and spurious blocks.
+
+Fix: verdicts are sorted on a stable composite key before hashing.
+
+---
+
+### C7 — MEDIUM — Malformed stored evidence threw instead of blocking (FIXED)
+
+`identityBlocker` read `snapshot.pr.id` before validation. A corrupt row produced an uncaught
+`TypeError`.
+
+Impact: a corrupt row crashed the check rather than blocking. Fail-closed held only because the
+platform treats a throw as failure; the decision function itself was not total.
+
+Fix: `validateSnapshot` runs before any field is read; the throw is caught and mapped to
+`MALFORMED`.
+
+---
+
+### C8 — LOW — Backslash in globs accepted (FIXED)
+
+A glob containing `\` was accepted and then never matched anything on POSIX.
+
+Impact: a Windows-authored policy would silently protect nothing. Silent non-enforcement.
+
+Fix: `validateGlob` refuses backslashes.
+
+---
+
+### C9 — LOW — Vacuous test assertion (FIXED)
+
+`assert.notEqual(analysis.imports?.length, 0)` passes when `imports` is `null`, i.e. when the import
+set is unknown. The test asserted nothing in exactly the case it was written to catch.
+
+Fix: the test now asserts the actual specifier list.
+
+---
+
+### C10 — MEDIUM — Contract `version` was unvalidated (FIXED)
+
+`compile()` did not check `source.version`, and `Number.isInteger` was not applied to `record.rules`
+being an array before use. Covered by new tests; both now throw.
+
+---
+
+### C11 — MEDIUM — `canonicalJson` conflated distinct values (FIXED)
+
+`JSON.stringify(NaN)` is `"null"`, `JSON.stringify(Infinity)` is `"null"`, and an array containing
+`undefined` joins to the empty string. So `{a: NaN}` and `{a: null}` canonicalised identically, and
+`[undefined]` canonicalised as `[]`.
+
+Impact: two semantically different policies could produce the **same content hash**. The content
+hash is what `POLICY_CHANGED` compares against, so a policy edit landing on a conflated value would
+not be detected as a change.
+
+Severity: MEDIUM rather than HIGH because policy rules are validated field-by-field before hashing,
+so a `NaN` cannot currently reach a hashed field through `compile()`. The hole is in the shared
+serialiser, which is also used for snapshot identity — a future caller could reach it.
+
+Fix: `canonicalJson` now throws on `undefined` and on non-finite numbers. Tests assert the throw and
+that `{a: 1}` and `{a: null}` differ.
+
+---
+
+## Verified-as-correct (tested, not assumed)
+
+| Property | Evidence |
+|---|---|
+| A Tier B rule can never block | `compile` rejects Tier B at `BLOCKING`; `decideMerge` ignores Tier B verdicts even if forced to `BLOCKING` (`test/decide.test.ts:273`) |
+| An ADVISORY finding never blocks | `blockingFindings` filters on severity; tested |
+| A PASS carrying a blocking violation is refused | belt-and-braces check in `decideMerge`; tested |
+| Distinct policies cannot share a content hash through JSON coercion | `canonicalJson` refuses `NaN`/`Infinity`/`undefined`; tested (C11) |
+| Forged `analyzerVersion`/`compilerVersion` is detected | versions are inside the hash; tested |
+| `export = require('x')` is detected | regression test |
+| BOM, CRLF, shebang do not hide imports | regression test |
+| A template literal with a substitution is `null`, never `[]` | regression test |
+| The pure core imports no `@forge/*`, no network, no filesystem | `test/architecture.test.ts`, with a negative control proving the scanner works |
+
+Note on prototype pollution: `canonicalJson` iterates `Object.entries` of a rebuilt object, so a
+polluted `Object.prototype` adds no keys. This is reasoned from the code, **not** covered by a test —
+the only plausible vector would be `JSON.parse` of a payload containing `"__proto__"`, which creates
+an own property rather than mutating the prototype. Recorded as INFORMATIONAL.
+
+
+---
+
+## Open risks — NOT fixed, with reasons
+
+### OPEN-1 — MEDIUM — No per-file or per-PR size cap
+
+Analysis cost is linear in input. Measured locally: 20 000 imports parse in ~50 ms; 200 × 600-line
+files in ~154 ms. A hostile multi-megabyte file inside a single PR could still exceed the function
+timeout.
+
+Status: **NOT FIXED.** The correct cap depends on the platform timeout (U2), which is unmeasurable
+without a deploy. Guessing a cap would be a fabricated constant. The mitigation is already
+fail-closed: a timeout produces no snapshot, and no snapshot blocks.
+
+### OPEN-2 — HIGH — `transitionId` is trusted, not verified
+
+`authorizedBy.transitionId` is required, but **nothing verifies it came from a real Jira
+transition**. It is a claimed identifier. Verifying it requires calling the Jira changelog API and
+checking that the transition author held approver permission at that time (U13).
+
+Status: **NOT FIXED — out of M3 scope.** It is an adapter-layer capability, not a core decision.
+Recorded here rather than implied fixed. The contract validator is honest that a comment is not an
+authorization, but it cannot itself prove a transition happened.
+
+### OPEN-3 — MEDIUM — Storage forgery is detectable, not prevented
+
+Anyone who can write the storage row can write a *self-consistent* one: recompute the id and it
+verifies. The id detects inconsistent edits only.
+
+Status: **by design, and documented.** Real protection is the merge check recomputing `inputsHash`
+from live policy, which a storage writer cannot predict without controlling policy too. No claim of
+immutability is made anywhere in the code or docs.
+
+### OPEN-4 — MEDIUM — Premium entitlement for a Required check is unknown (U1)
+
+Whether a Required merge check blocks on a non-Premium plan is unverified. If it does not, the
+entire enforcement thesis fails on free plans.
+
+Status: **NOT TESTED — needs a deployed app and a workspace.**
+
+### OPEN-5 — HIGH — The `typescript` bundle is 23 MB (U3)
+
+If the Forge bundler cannot ship a 23 MB dependency, the analyser cannot run in-function and needs a
+Remote backend — which contradicts the zero-cost constraint.
+
+Status: **NOT TESTED — needs a deploy.** This is the largest single risk in the project.
+
+### OPEN-6 — LOW — Replay of a legitimate snapshot
+
+A valid snapshot for the exact (pr, sourceSha) can be read many times; that is the design, not a
+flaw. Cross-PR and cross-workspace replay is blocked by C3's fix. Cross-*tenant* isolation is U10
+and unverified.
+
+---
+
+## Threat-model boundaries this review did NOT cover
+
+- Forge runtime isolation, network egress, secret handling (no secrets exist in the core).
+- Bitbucket's own authn/authz around who may configure a Required check.
+- The Confluence page truthfulness: a human approver can approve a malicious policy. The system
+  detects *change*, not *intent*.
+- Denial of service at the platform layer (webhook floods, API rate limits).
