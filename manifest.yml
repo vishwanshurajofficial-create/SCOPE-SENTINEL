@@ -1,0 +1,20 @@
+modules:
+  bitbucket:mergeCheck:
+    - key: scope-sentinel-governance-check
+      function: scope-sentinel-check
+      name: SCOPE-SENTINEL governance check
+      description: Blocks merges until architecture policy and change-scope evidence exist for this revision.
+      triggers:
+        - on-code-pushed
+        - on-merge
+  function:
+    - key: scope-sentinel-check
+      handler: forge/mergeCheck.handler
+permissions:
+  scopes:
+    - read:pullrequest:bitbucket
+app:
+  runtime:
+    name: nodejs22.x
+  # placeholder: `forge register` replaces this with the real app id (see docs/gate-log.md)
+  id: ari:cloud:ecosystem::app/00000000-0000-4000-8000-000000000000
