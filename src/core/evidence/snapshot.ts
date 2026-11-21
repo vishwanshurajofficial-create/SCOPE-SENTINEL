@@ -151,7 +151,12 @@ function identityOf(
     inputsHash: s.inputsHash,
     policies: s.policies.map((p) => ({ contractId: p.contractId, contentHash: p.contentHash })),
     verdicts: [...s.verdicts].sort((a, b) => {
-      const key = (v: Verdict) => `${v.ruleId}\u0000${v.kind}\u0000${v.path ?? ''}\u0000${v.line ?? 0}\u0000${v.status}`;
+      // A total order over every field, not just the identifying ones. Two policies may declare the
+      // same rule id (findings.ts anticipates it), and two verdicts that tie on a partial key kept
+      // their input order — so the same evidence set in a different policy order produced a
+      // different id. Ties are now only field-identical verdicts, where order cannot matter.
+      const key = (v: Verdict) =>
+        [v.ruleId, v.kind, v.tier, v.severity, v.status, v.scope, v.path ?? '', v.line ?? 0, v.detail].join('\u0000');
       return key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0;
     }),
     decision: s.decision,

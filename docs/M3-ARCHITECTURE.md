@@ -150,3 +150,7 @@ Tested explicitly.
 Preferred over including `targetSha` because the destination moving is not a change to the code being
 merged. The claim that this is cheap enough to use synchronously is **not** made here — per-invocation
 cost is U17 and needs a deploy.
+
+The adapter's measured cost is in `docs/M4-ADAPTER.md` §3: 1 PR read, 1 diffstat page, and one source
+read per analysable changed file (202 requests for 200 files). That is the number this cache has to
+beat, and the reason a cache is not an optimisation here but a requirement once analysis is wired.

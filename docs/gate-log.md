@@ -301,3 +301,197 @@ correct; the untested direction was not.
 - **Everything platform-related** — timeout, memory, bundle size, Premium entitlement, live payload.
   `forge build` was not run: it requires authentication, which this session is not permitted to
   attempt.
+
+---
+
+## 2026-11-20 — M4 adapter
+
+### What was retrieved (no auth needed)
+
+```
+$ fetch-api-operation GET …/src/{commit}/{path}   → x-atlassian-oauth2-scopes: read:repository:bitbucket
+$ fetch-api-operation GET …/diffstat/{spec}       → x-atlassian-oauth2-scopes: read:repository:bitbucket
+$ fetch-api-operation GET …/pullrequests/{id}     → read:pullrequest:bitbucket
+$ fetch-api-operation GET …/pullrequests/{id}/diffstat → 302 only
+```
+
+Consequence: the manifest's single `read:pullrequest:bitbucket` scope could never have read a changed
+file. `read:repository:bitbucket` added.
+
+### Measured (LOCAL)
+
+```
+$ npx tsc --noEmit                          → exit 0
+$ node --test test/*.test.ts                → 126 pass, 0 fail, 0 skipped
+$ node scripts/validate-manifest.mjs        → VALID; negative control rejected
+```
+
+### Not run, and why
+
+```
+$ forge login / forge deploy                → NOT RUN. Requires interactive authentication that this
+                                              session is not permitted to perform.
+```
+
+So: no deploy, no live PR, no claim that the adapter works against Bitbucket. Everything below the
+HTTP boundary is unproven on the platform.
+
+---
+
+## 2026-11-20 — M4 end-to-end pipeline and storage hardening
+
+### Why storage changed
+
+The single-value snapshot shape had a measured limit problem, not a theoretical one. Fixtures built
+from the real analyser and evaluator:
+
+```
+500 files / 20 500 verdicts → snapshot 3 761 960 B
+documented KVS single-value limit → 240 KiB (245 760 B)
+```
+
+15.7× over. Chunking was forced by the platform, so the constraint is recorded rather than designed
+around twice.
+
+### Measured (LOCAL)
+
+```
+$ npx tsc --noEmit                                 → exit 0
+$ node --test test/*.test.ts                       → 220 pass, 0 fail, 0 skipped
+$ node --test --experimental-test-coverage         → 98.73% lines, 93.18% branch, 97.89% funcs
+$ node scripts/validate-manifest.mjs               → VALID; negative control rejected
+$ node scripts/bench-pipeline.mjs 20               → 22 requests, 1 chunk, 2 writes, 2 reads
+$ node scripts/bench-pipeline.mjs 200              → 202 requests, 1 chunk, 2 writes, 2 reads
+```
+
+Chunked persistence of the same four fixtures (test/snapshotStore.test.ts prints this table):
+
+```
+20 files / 820 verdicts     snapshot 149 110 B  manifest 1 191 B   1 chunk  largest 148 280 B
+200 files / 200 verdicts    snapshot  37 250 B  manifest 1 191 B   1 chunk  largest  36 420 B
+500 files / 20 500 verdicts snapshot 3 761 960 B manifest 2 676 B  23 chunks largest 163 837 B
+1000 files / 1000 verdicts  snapshot 183 650 B  manifest 1 262 B   2 chunks largest 163 788 B
+```
+
+Every value is under 240 KiB, every manifest under 3 KB, and the 500-file case — the one that could
+not be stored at all before — is now 23 chunks.
+
+### Introduced defects, found and fixed, in order
+
+| # | Defect | Fix |
+|---|---|---|
+| C26 | **Rename out of a protected directory bypassed both `PROTECTED_PATH` and the change contract.** The diffstat reports a rename only as its new path, so `src/pay/charge.ts → docs/charge.ts` never presented the old path to any path rule. | `ChangeMeta.oldPath` records the previous path; the change set carries it as a deletion as well as the new path as a modification. |
+| C27 | **A binary file with an analysable extension was skipped, not failed.** If `/src/` said "binary" for a `.ts` file, its imports were never examined and the analysis could still be `COMPLETE`. | It now sets `sourceError`, which makes the analysis `INCOMPLETE`. |
+| C28 | **`chunkVerdicts` was quadratic.** It re-serialised the candidate chunk per verdict: ~4 s on the 20 500-verdict fixture. | Running byte total: `emptyBytes(seq) + Σ(serializedBytes(v) + 1)`, which is exactly what `JSON.stringify` produces. |
+| C29 | **`store.rows.size` assertions broke** once chunks added rows. | `manifestRows()` filters to `snapshot.` keys; the tests assert on evidence, not on row count. |
+| C30 | **The stale-evidence test read the raw row**, which is now a manifest. | It goes through `load()` and asserts `STALE_REVISION`, which is the property that matters. |
+| C31 | **A concurrency test built its second snapshot by overwriting `sourceSha` after hashing.** `snapshotId` no longer matched, so `publish` rejected it. | The fixture takes `sourceSha` as a parameter, so both snapshots are built correctly before hashing. |
+
+### KVS facts verified this session
+
+Retrieved 2026-11-20 from `limits-kvs-ce`, `storage-reference/kvs-api` and
+`storage-reference/kvs-transactions`, and from the installed `@forge/kvs@2.1.2` typings. Recorded as
+V26–V35 in `docs/verification-ledger.md`. The three that shaped the design:
+
+- value limit 240 KiB raw; key charset excludes `|`, `/`, `@`, `#`
+- request sizes are rounded up to 10 KB, so a 163 837-byte chunk costs 17 write units
+- a transaction is ≤25 operations and ≤4 MB, and Forge prepends an app+installation identifier to
+  every key (which resolves U10)
+
+### Not run, and why
+
+```
+$ forge login / forge deploy / forge lint on the platform   → NOT RUN.
+                                              Requires interactive authentication that this session
+                                              is not permitted to perform.
+```
+
+```
+$ node -v → v24.21.0    vs engines >=24.22.1               → local Node is below the floor.
+                                              The CLI cannot run without an isolated Node.
+```
+
+So: still no deploy, no live PR, no live KVS call. The storage measurements above are a fixture store
+and a local `TextEncoder`. Nothing in this section is evidence about Forge storage latency, the 240 KiB
+limit's real serialisation, or whether Bitbucket aborts the merge.
+
+### Static analysis
+
+```
+$ scripts/run_static_analysis.sh .
+   fsrt      v0.1.1    completed   0 findings    scanned: [""]   ← coverage gap, not a clean result
+   opengrep  v1.16.2   completed   305 findings  all inside .{agents,claude,gemini,github,codex}/skills/
+                                                  forge-security-review/evals/fixtures/
+   app code (src/, test/, scripts/, manifest.yml) → 0 findings
+```
+
+The 305 hits are the security skill's own deliberately-vulnerable eval fixtures, scanned because they
+are vendored copies inside the repository. Filtering to app code gives zero. FSRT's `"scanned": [""]`
+means it did not report what it analysed, so its zero is not a pass. Detail in
+`docs/M4-SECURITY-REVIEW.md`.
+
+
+---
+
+## 2026-11-21 — M4 storage hardening, closing pass
+
+Starting state was 5 failing tests, all in `test/decide.test.ts`, `test/evaluate.test.ts` and
+`test/security.test.ts`. Every one of them encoded the *old* semantics `isComplete([]) === true` and
+`deriveDecision([], true) === 'PASS'`, which an earlier security fix had correctly tightened to
+`INCOMPLETE` (zero verdicts means "nothing was evaluated"). The fixtures, not the code, were stale.
+They were repaired by giving each fixture a decided non-blocking verdict rather than by weakening the
+`isComplete` guard.
+
+### Changed
+
+- **`src/core/policy/evaluate.ts`** — extracted `isBlockingVerdict`, so the aggregate's `blocking`
+  flag and `blockingFindings` use one predicate. Two copies of that rule was the drift risk.
+- **`src/core/evidence/manifest.ts`** — `RuleAggregate` now carries `severities`, `blocking` and a
+  capped, sorted `sample` of representative `path:line` locations (`REPRESENTATIVE_LIMIT = 5`).
+  Still bounded by rule count, not PR size.
+- **`src/forge/snapshotStore.ts`** — `publish` now refuses an over-limit chunk by name *before any
+  write*, then verifies every chunk (hash, root, count) *before* publishing the manifest. A corrupted
+  or dropped chunk therefore cannot produce a manifest that names it. Read count is now
+  `2 × (chunks + 1)`; that is the measured price of the guarantee, recorded rather than hidden.
+
+### Measured (LOCAL)
+
+```
+$ npx tsc --noEmit                        → exit 0
+$ node --test test/*.test.ts              → 231 pass, 0 fail, 0 skipped
+```
+
+```
+20 files / 820 verdicts      snapshot 149 110 B  manifest 1 246 B   1 chunk   largest 148 280 B
+200 files / 200 verdicts     snapshot  37 250 B  manifest 1 246 B   1 chunk   largest  36 420 B
+500 files / 20 500 verdicts  snapshot 3 759 460 B manifest 2 804 B  23 chunks  largest 163 795 B
+1000 files / 1000 verdicts   snapshot 183 650 B  manifest 1 317 B   2 chunks   largest 163 788 B
+```
+
+KVS operations (fixture store, not KVS): 1 chunk → 2 writes / 4 reads, ≈16 write units; 23 chunks →
+24 writes / 48 reads, ≈369 write units of 4000/minute. Local publish 440–560 ms and load+verify
+105–131 ms for the 500-file case; those are hashing and JSON, not platform latency.
+
+### Added tests
+
+`test/snapshotStore.test.ts`: the extended aggregate (severity, blocking flag, bounded sample); the
+sample cap at 500 findings; ADVISORY-only is not blocking; exact-budget and one-byte-over chunk
+boundaries; multibyte-at-budget; a chunk that cannot be read back blocks *before* the manifest
+exists; a chunk corrupted between write and read-back blocks likewise; an over-limit chunk is named
+and nothing is written; a manifest forged in place after publication is detected; and an exhaustive
+compaction-invariant matrix (every status × kind × severity × completeness × count 0–4 at three
+budgets) proving `deriveDecision`, `isComplete` and the blocking count are unchanged.
+
+`test/pipeline.test.ts`: split the old single "silently drops writes" test into a chunk-read-back
+failure (`STORAGE_ERROR`) and a manifest-only dropped write (`NO_SNAPSHOT`), since the two now fail at
+different stages.
+
+### Not run, and why
+
+```
+$ forge login / forge deploy              → NOT RUN. Interactive auth this session cannot perform.
+```
+
+So: no deploy, no live PR, no live KVS call. Every storage number above is a fixture store and a
+local `TextEncoder`. Nothing here is evidence about Forge storage latency, the 240 KiB measurement
+boundary (U29), or the transaction payload edge (U26).

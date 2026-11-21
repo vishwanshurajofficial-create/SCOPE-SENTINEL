@@ -59,7 +59,8 @@ test('non-violation fixture: untouched areas produce no findings at all', () => 
     { kind: 'FORBID_IMPORT', id: 'r2', severity: 'BLOCKING', from: 'src/ui/**', module: '@acme/db' },
   ]);
   assert.deepEqual(evaluatePolicy(p, [file('src/ui/button.ts', ['./theme'])]), []);
-  assert.equal(isComplete([]), true);
+  // No verdicts is "nothing evaluated", which is incomplete, not clean.
+  assert.equal(isComplete([]), false);
 });
 
 test('PROTECTED_PATH dir/** also catches the directory path itself', () => {

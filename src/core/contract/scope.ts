@@ -7,6 +7,7 @@
  */
 import { matchesGlob } from 'node:path';
 import type { JiraChangeContract } from '../contract/changeContract.ts';
+import type { Verdict } from '../policy/evaluate.ts';
 
 export type ScopeStatus = 'VERIFIED' | 'VIOLATION' | 'INCOMPLETE' | 'UNRESOLVED';
 
@@ -81,6 +82,26 @@ export function checkScope(input: ScopeInput): ScopeFinding[] {
 /** A violation is decided, not undecided: only INCOMPLETE/UNRESOLVED mean "could not tell". */
 export function scopeIsComplete(findings: readonly ScopeFinding[]): boolean {
   return findings.every((f) => f.status !== 'INCOMPLETE' && f.status !== 'UNRESOLVED');
+}
+
+/**
+ * Scope findings as verdicts, so one decision path covers both rule evaluation and authorisation.
+ *
+ * Without this, a path the change contract does not authorise would be a `VIOLATION` that
+ * `deriveDecision` never sees — the verdict list would be clean and the merge would pass. `kind` is
+ * `ALLOWED_PATH` because that is exactly what a change contract is: an allowed set of paths.
+ */
+export function toVerdicts(findings: readonly ScopeFinding[]): Verdict[] {
+  return findings.map((finding) => ({
+    ruleId: finding.ruleId,
+    kind: 'ALLOWED_PATH' as const,
+    tier: 'A' as const,
+    severity: 'BLOCKING' as const,
+    status: finding.status,
+    scope: 'changed-files' as const,
+    detail: finding.detail,
+    path: finding.path,
+  }));
 }
 
 export function scopeViolations(findings: readonly ScopeFinding[]): ScopeFinding[] {

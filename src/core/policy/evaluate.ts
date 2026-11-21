@@ -205,23 +205,33 @@ export function evaluatePolicy(policy: CompiledPolicy, files: readonly ChangedFi
 }
 
 /**
- * The only thing an enforcement layer may act on. Tier B and ADVISORY findings never appear here,
- * so a declaration can never become a block.
- *
- * The tier is derived from `kind` rather than read from the stored `tier` field: a snapshot is
- * untrusted data, and a stored tier of 'B' on a PROTECTED_PATH verdict would otherwise be enough to
- * turn a real violation into an allow.
+ * The one predicate that decides whether a verdict may block. Tier is derived from `kind` rather
+ * than read from the stored `tier` field: a snapshot is untrusted data, and a stored tier of 'B' on a
+ * PROTECTED_PATH verdict would otherwise be enough to turn a real violation into an allow.
  */
-export function blockingFindings(verdicts: readonly Verdict[]): Verdict[] {
-  return verdicts.filter(
-    (v) =>
-      tierOf(v.kind) === 'A' &&
-      v.severity === 'BLOCKING' &&
-      (v.status === 'VIOLATION' || v.status === 'UNRESOLVED'),
+export function isBlockingVerdict(v: Verdict): boolean {
+  return (
+    tierOf(v.kind) === 'A' &&
+    v.severity === 'BLOCKING' &&
+    (v.status === 'VIOLATION' || v.status === 'UNRESOLVED')
   );
 }
 
-/** Any INCOMPLETE/UNRESOLVED verdict makes the whole analysis incomplete, whatever else passed. */
+/**
+ * The only thing an enforcement layer may act on. Tier B and ADVISORY findings never appear here,
+ * so a declaration can never become a block.
+ */
+export function blockingFindings(verdicts: readonly Verdict[]): Verdict[] {
+  return verdicts.filter(isBlockingVerdict);
+}
+
+/**
+ * Any INCOMPLETE/UNRESOLVED verdict makes the whole analysis incomplete, whatever else passed.
+ * An empty list is incomplete too: `every` is vacuously true on it, so without that clause a row
+ * carrying no verdicts at all would read as a complete, clean analysis. Zero verdicts means
+ * nothing was evaluated, which is the opposite of compliance.
+ */
 export function isComplete(verdicts: readonly Verdict[]): boolean {
+  if (verdicts.length === 0) return false;
   return verdicts.every((v) => v.status !== 'INCOMPLETE' && v.status !== 'UNRESOLVED');
 }

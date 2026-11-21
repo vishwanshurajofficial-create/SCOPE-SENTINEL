@@ -11,8 +11,20 @@ import { evaluatePolicy, blockingFindings, type ChangedFile } from '../src/core/
 import { validateGlob } from '../src/core/policy/schema.ts';
 import { decideMerge } from '../src/core/decide.ts';
 import { buildSnapshot } from '../src/core/evidence/snapshot.ts';
+import type { Verdict } from '../src/core/policy/evaluate.ts';
 
 const approval = { approvedBy: 'a', approvedAt: '2026-11-19T00:00:00Z', transitionId: 't' };
+
+/** A decided, non-blocking verdict: zero verdicts now means "nothing evaluated" (INCOMPLETE). */
+const CLEAN_VERDICT: Verdict = {
+  ruleId: 'r',
+  kind: 'PROTECTED_PATH',
+  tier: 'A',
+  severity: 'BLOCKING',
+  status: 'VERIFIED',
+  scope: 'changed-files',
+  detail: 'ok',
+};
 const policy = (rules: unknown[]) =>
   compile({ contractId: 'C', source: { pageId: 'p', version: 1 }, approval, rules });
 
@@ -198,7 +210,7 @@ test('a storage row with a null policy entry blocks instead of throwing', () => 
     sourceSha: 'a'.repeat(40),
     targetSha: 'b'.repeat(40),
     policies: [],
-    verdicts: [],
+    verdicts: [CLEAN_VERDICT],
     decision: 'PASS',
     completeness: 'COMPLETE',
     trigger: { event: 'push', eventId: 'e1' },
@@ -240,7 +252,7 @@ test('a policy read failure blocks even when an empty policy set would have matc
     sourceSha: 'a'.repeat(40),
     targetSha: 'b'.repeat(40),
     policies: [],
-    verdicts: [],
+    verdicts: [CLEAN_VERDICT],
     decision: 'PASS',
     completeness: 'COMPLETE',
     trigger: { event: 'push', eventId: 'e' },

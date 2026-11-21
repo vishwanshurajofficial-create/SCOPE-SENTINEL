@@ -134,6 +134,8 @@ export function decideMerge(input: DecisionInput): MergeDecision {
 
   if (validated.completeness !== 'COMPLETE' || !isComplete(validated.verdicts)) {
     const gap = validated.verdicts.find((v) => v.status === 'INCOMPLETE' || v.status === 'UNRESOLVED');
+    // `isComplete([])` is false, so a row claiming PASS with no verdicts lands here: zero verdicts
+    // is "nothing was evaluated", never "nothing was wrong".
     return block('INCOMPLETE', `analysis is incomplete${gap ? `: ${gap.detail}` : ''}.`);
   }
 

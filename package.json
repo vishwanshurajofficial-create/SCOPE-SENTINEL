@@ -13,7 +13,8 @@
     "check": "npm run typecheck && npm test && npm run validate"
   },
   "dependencies": {
-    "@forge/api": "^8.5.0"
+    "@forge/api": "^8.5.0",
+    "@forge/kvs": "^2.1.2"
   },
   "devDependencies": {
     "@forge/cli": "^15.1.0",

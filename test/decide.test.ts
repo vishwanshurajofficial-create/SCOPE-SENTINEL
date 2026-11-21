@@ -41,7 +41,7 @@ function input(overrides: Partial<SnapshotInput> = {}): SnapshotInput {
     sourceSha: SOURCE,
     targetSha: TARGET,
     policies: [PASSING],
-    verdicts: [],
+    verdicts: [passingVerdict()],
     decision: 'PASS',
     completeness: 'COMPLETE',
     trigger: { event: 'push', eventId: 'e-1' },
@@ -84,7 +84,7 @@ test('every decision-bearing field changes the id', () => {
     { pr: { ...PR, workspace: 'other' } },
     { sourceSha: 'c'.repeat(40) },
     { targetSha: 'd'.repeat(40) },
-    { verdicts: [passingVerdict()] },
+    { verdicts: [{ ...passingVerdict(), detail: 'a different detail' }] },
     { decision: 'FAIL' },
     { completeness: 'INCOMPLETE' },
     { policies: [PASSING, policy([], 'ADR-2')] },
@@ -297,7 +297,8 @@ test('a stored tier cannot downgrade a real violation to an allow', () => {
 // ---------------------------------------------------------------- deriveDecision
 
 test('deriveDecision maps every verdict shape to the right state', () => {
-  assert.equal(deriveDecision([], true), 'PASS');
+  // Zero verdicts is "nothing was evaluated", never "nothing was wrong".
+  assert.equal(deriveDecision([], true), 'INCOMPLETE');
   assert.equal(deriveDecision([{ ...passingVerdict(), status: 'VIOLATION' }], true), 'FAIL');
   assert.equal(deriveDecision([{ ...passingVerdict(), status: 'VIOLATION', severity: 'ADVISORY' }], true), 'PASS');
   assert.equal(deriveDecision([{ ...passingVerdict(), status: 'INCOMPLETE' }], true), 'INCOMPLETE');

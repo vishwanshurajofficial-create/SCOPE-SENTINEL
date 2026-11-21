@@ -1,49 +1,38 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decide, handler, M0_MESSAGE } from '../src/forge/mergeCheck.ts';
-import type { PRCheckEvent } from '../src/forge/mergeCheck.ts';
+import { handler, check, INVALID_PAYLOAD_MESSAGE } from '../src/forge/mergeCheck.ts';
 
-const event: PRCheckEvent = {
+// Well-formed payloads that pass validation reach the network client, which fails closed on a non-ok
+// response. No Forge runtime, no network: every one of these must still return a block, never throw.
+const valid = {
   workspace: { uuid: '{cc8e193d-7603-4dfd-8771-fcc8960aa0fb}' },
   repository: { uuid: '{15a31549-1cff-45dc-9d0d-310114c5038b}' },
   pullrequest: { id: 123 },
   trigger: { type: 'on-code-pushed' },
 };
 
-test('decide always blocks in M0', () => {
-  assert.deepEqual(decide(event), { success: false, message: M0_MESSAGE });
-});
-
 test('handler returns exactly the two documented response fields', async () => {
-  const result = await handler(event);
+  const result = await handler(valid);
   assert.deepEqual(Object.keys(result).sort(), ['message', 'success']);
-  assert.equal(result.success, false);
 });
 
-test('handler returns a non-empty message (Bitbucket renders this to the user)', async () => {
-  const result = await handler(event);
+test('handler blocks when the payload is valid but the facts cannot be fetched', async () => {
+  // Outside Forge the request throws; the handler must convert that into a block, not an exception.
+  const result = await handler(valid);
+  assert.equal(result.success, false);
   assert.equal(typeof result.message, 'string');
   assert.ok((result.message ?? '').length > 0);
 });
 
-test('handler survives a malformed payload without throwing', async () => {
-  const bom = { trigger: { type: 'on-merge' } } as unknown as PRCheckEvent;
+test('a malformed payload blocks with the designed message and makes no request', async () => {
+  const bom = { trigger: { type: 'on-merge' } };
   const result = await handler(bom);
-  assert.equal(result.success, false);
+  assert.deepEqual(result, { success: false, message: INVALID_PAYLOAD_MESSAGE });
 });
 
-test('handler survives a payload that cannot be serialised (circular)', async () => {
-  // The log line sits inside the try; JSON.stringify throws on this shape.
-  const circular: Record<string, unknown> = { trigger: { type: 'on-code-pushed' } };
-  circular.self = circular;
-  const result = await handler(circular as unknown as PRCheckEvent);
-  assert.deepEqual(Object.keys(result).sort(), ['message', 'success']);
-  assert.equal(result.success, false);
-});
-
-test('on-merge trigger also blocks', async () => {
+test('on-merge with mergeProperties still blocks in M4', async () => {
   const result = await handler({
-    ...event,
+    ...valid,
     trigger: { type: 'on-merge' },
     mergeProperties: {
       commitMessage: 'x',
@@ -53,4 +42,27 @@ test('on-merge trigger also blocks', async () => {
     },
   });
   assert.equal(result.success, false);
+});
+
+test('handler survives a payload that cannot be serialised (circular)', async () => {
+  const circular: Record<string, unknown> = { ...valid };
+  circular.self = circular;
+  const result = await handler(circular);
+  assert.deepEqual(Object.keys(result).sort(), ['message', 'success']);
+  assert.equal(result.success, false);
+});
+
+test('handler survives null and array payloads', async () => {
+  for (const bad of [null, undefined, 42, 'payload', []]) {
+    const result = await handler(bad);
+    assert.equal(result.success, false);
+  }
+});
+
+test('the production policy source blocks, because authoritative contract retrieval does not exist', async () => {
+  // The shipped adapter must not be able to allow anything. If this ever returns success, an
+  // unimplemented integration has become a silent pass.
+  const result = await check(valid);
+  assert.equal(result.success, false);
+  assert.equal(result.findings, null);
 });

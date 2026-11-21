@@ -12,7 +12,12 @@ modules:
       handler: forge/mergeCheck.handler
 permissions:
   scopes:
+    # PR read: source/destination commit hashes, participants[].
     - read:pullrequest:bitbucket
+    # Required by /diffstat/{spec} and /src/{commit}/{path}, verified in the OpenAPI specs.
+    - read:repository:bitbucket
+    # Required by @forge/kvs (V26–V33). Without it every evidence read and write fails at runtime.
+    - storage:app
 app:
   runtime:
     name: nodejs22.x

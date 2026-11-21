@@ -3,7 +3,7 @@
 Statuses: **VERIFIED** (read on the official doc, quoted), **MEASURED** (observed by running something
 locally), **UNKNOWN** (not established). No claim enters the architecture without one of these labels.
 
-Last updated: 2026-11-19.
+Last updated: 2026-11-20.
 
 ---
 
@@ -17,7 +17,7 @@ Source: `https://developer.atlassian.com/platform/forge/manifest-reference/modul
 | V1 | Module `bitbucket:mergeCheck` exists: "defines a custom merge check that runs in the context of a pull request … can prevent pull requests from merging in Bitbucket until the specified conditions have been met." | The enforcement thesis rests on a real, documented module. |
 | V2 | Properties: `key` (req, `^[a-zA-Z0-9_-]+$`), `function` (req unless `endpoint`), `endpoint` (req unless `function`), `name` (req), `description` (opt), `triggers` (req, ≥1). | Manifest shape known; implemented in `manifest.yml`. |
 | V3 | Triggers: `on-code-pushed` (pre-merge), `on-reviewer-status-changed` (pre-merge), `on-merge` (pre-merge, see V10). | Three triggers exist, all documented. |
-| V4 | Scope required: `read:pullrequest:bitbucket`. | Only scope declared in M0. |
+| V4 | Scope required: `read:pullrequest:bitbucket`. | Declared in M0. **Superseded as "sufficient" by V14/V15** — it covers the PR read only. |
 | V5 | "If the same check is configured at multiple levels … it will run once for each level. … if the check was configured as Required at one level, and it fails, the pull request merge will be blocked, regardless of whether or not it was configured as Not required at another level." | Repeated invocation is guaranteed → the decision function must be idempotent. |
 | V6 | "Once a Forge app with a `bitbucket:mergeCheck` module has been installed … the workspace admin must enable the Custom merge checks feature in the workspace settings before they can be configured." | Install ≠ active. An admin toggle gates the product. |
 | V7 | (runtime) Node.js runtime versions `nodejs24.x / nodejs22.x / nodejs20.x` via `runtime.name`; adding `runtime.name` "will not trigger a major version upgrade". | `nodejs22.x` pinned in the manifest. |
@@ -47,6 +47,65 @@ Source: `https://developer.atlassian.com/platform/forge/manifest-reference/modul
 
 These are **local** results. Nothing here is evidence about the Forge runtime.
 
+## VERIFIED — 2026-11-20 (M4 adapter: API surface)
+
+Source: Bitbucket Cloud REST OpenAPI via Forge MCP `fetch-api-operation` / `get-api-required-scopes`
+(2026-11-20). Scopes are quoted from `x-atlassian-oauth2-scopes`, not from prose.
+
+| ID | Claim | Consequence |
+|---|---|---|
+| **V14** | `GET /2.0/repositories/{workspace}/{repo_slug}/diffstat/{spec}` requires **`read:repository:bitbucket`** — *not* `read:pullrequest:bitbucket`. | **V4 was insufficient.** A check that reads any changed-file metadata needs a second scope. This was a real gap, not a nuance. |
+| **V15** | `GET /2.0/repositories/{workspace}/{repo_slug}/src/{commit}/{path}` requires **`read:repository:bitbucket`**. | Source retrieval at a SHA is possible but needs the same second scope. Implemented in `src/forge/bitbucket.ts`. |
+| V16 | `/pullrequests/{id}/diffstat` returns only a **302 redirect** "to the repository diff with the revspec that corresponds to the pull request". | Call the repository diffstat directly with `{source}..{destination}`: one fewer round trip and no redirect handling. |
+| V17 | Diffstat pagination: "The default value is 500 with 5000 being the maximum allowed value." `next` is present when more pages exist. | 200 files = 1 diffstat page, not many. Page size asked for is 5000. |
+| V18 | `/src/{commit}/{path}`: raw content per file, **no pagination**; directory listings are paginated separately; `format=meta` returns size/attributes/binary without the body; LFS files 301 to media services; recursion via `max_depth` can return **555** on timeout. | One request **per file**, unavoidably. Binary/LFS files must be skipped and named, never fetched as text. |
+| **V19** | `participants[]` is returned **only** "when an API requests a pull request by id", and each entry is `{user, role: PARTICIPANT\|REVIEWER, approved: boolean, state: approved\|changes_requested\|null, participated_on}`. The `user` account object carries `uuid`, `display_name`, `created_on`, `links` — **no `account_id`**. | Approval identity **is** obtainable from the PR read, with no extra call. But it yields a Bitbucket UUID only: it cannot be silently mapped to a Jira account, which is the correct outcome for keeping approval ≠ Jira authorisation. |
+| V20 | `repo_slug` and `workspace` path segments each accept "the slug **or** the UUID of the repository/workspace, surrounded by curly-braces". | The payload's UUIDs can be used verbatim as path segments. No slug resolution call is needed. |
+| V21 | `source.commit.hash` and `destination.commit.hash` are `pullrequests/{id}` fields, pattern `[0-9a-f]{7,}`. | The adapter's SHA regex (`^[0-9a-f]{7,64}$`) matches the documented pattern. |
+
+## MEASURED — 2026-11-20, M4 (local machine, not the Forge runtime)
+
+| ID | Measurement | Value |
+|---|---|---|
+| M22 | Typecheck after adapter | `tsc --noEmit` → exit 0 |
+| M23 | Test suite after adapter | `node --test test/*.test.ts` → **123 pass, 0 fail, 0 skipped** (was 117) |
+| M24 | Manifest with the second scope | `node scripts/validate-manifest.mjs` → VALID; negative control still rejected |
+| M25 | Request cost, computed from V17/V18 | 200 changed files → **202 requests** (1 PR + 1 diffstat + 200 source). The "three requests" figure was wrong by a factor of ~67. |
+| **M26** | Test suite, M4 end-to-end | `node --test test/*.test.ts` → **220 pass, 0 fail, 0 skipped** |
+| **M27** | Coverage, M4 | `node --test --experimental-test-coverage` → **98.34% lines, 91.91% branch, 97.89% funcs** |
+| **M28** | Snapshot size vs the 240 KiB limit | 20 files/820 verdicts → 149 110 B; 200 files/200 verdicts → 37 250 B; **500 files/20 500 verdicts → 3 761 960 B**; 1000 files/1000 verdicts → 183 650 B. The 500-file case is 15.7× the single-value limit. |
+| **M29** | Chunked persistence of the same fixtures | 20 files → 1 chunk, manifest 1 191 B; 200 → 1 chunk, 1 191 B; **500 → 23 chunks, largest 163 837 B, manifest 2 676 B**; 1000 → 2 chunks, largest 163 788 B, manifest 1 262 B. Every value is under the 240 KiB limit; every manifest is under 3 KB. |
+| **M30** | KVS operations per publication | 1 chunk → 2 writes + 2 reads; 23 chunks → 24 writes + 24 reads. At V29's 10 KB rounding a 23-chunk publication costs ~400 write units and ~400 read units of 4000/minute per installation. |
+| **M31** | Local persistence timing (fixture store) | 23-chunk publication: 8.8 ms publish, 2.6 ms load-and-verify. **This measures hashing and JSON, not KVS latency.** |
+| **M32** | Chunking cost before the fix | The first implementation re-serialised the candidate chunk per verdict (quadratic): the 1000-file fixture took ~4 s. Accumulating per-verdict byte cost made it linear; the same fixture now chunks in well under 100 ms. |
+| **M33** | Test suite, M4 storage hardening | `node --test test/*.test.ts` → **231 pass, 0 fail, 0 skipped** (was 220). Typecheck `tsc --noEmit` → exit 0. |
+| **M34** | Chunked persistence with the extended aggregate | 20 files/820 verdicts → 1 chunk, manifest 1 246 B; 200/200 → 1 chunk, 1 246 B; **500/20 500 → 23 chunks, largest 163 795 B, manifest 2 804 B**; 1000/1000 → 2 chunks, largest 163 788 B, manifest 1 317 B. Every value is under the 240 KiB limit; every manifest is under 3 KB. |
+| **M35** | The compaction invariant, exhaustive | Every status × kind × severity × scopeComplete × verdict-count(0–4) shape at budgets {200 B, 1 000 B, 160 KiB}: `chunkVerdicts → summarise → restore` preserves `deriveDecision`, `isComplete` and the blocking-finding count exactly. ≥100 cases per run; fails if any blocking finding is lost. |
+| **M36** | KVS operation and cost counts (fixture store) | 1 chunk → 2 writes, 4 reads; 2 chunks → 3 writes, 6 reads; **23 chunks → 24 writes, 48 reads** (publish reads each chunk to verify, then the manifest; `load` reads them again). At V29's 10 KB rounding: 1 chunk ≈ 16 write units, 23 chunks ≈ 369 write units. Local publish 5–26 ms / 440–560 ms / 20–27 ms; load+verify 1–5 ms / 105–131 ms / 5 ms for 20 / 500 / 1000 files. **Fixture store and `TextEncoder` — not KVS latency.** |
+| **M37** | Pre-publication chunk verification | A chunk that cannot be read back, is corrupted between write and read-back, or exceeds the value limit now blocks *before* the manifest is written: no manifest row exists, so nothing points at the chunks. Tested at both the store layer and the `check()` level. |
+| **M38** | Persisted-manifest tamper check | `publish` rebuilds from the manifest it reads back, not the one it sent, and requires it to reproduce `snapshotId`. A manifest forged in place after the write (same shape, `decision: 'PASS'`) is rejected. Tested: *a manifest forged in place after publication is detected on read-back*. |
+
+
+## VERIFIED — 2026-11-20 (M4 storage: `@forge/kvs` limits and semantics)
+
+Source: `https://developer.atlassian.com/platform/forge/limits-kvs-ce/` and
+`https://developer.atlassian.com/platform/forge/storage-reference/kvs-api/` and
+`https://developer.atlassian.com/platform/forge/storage-reference/kvs-transactions/`
+(read 2026-11-20 via Forge MCP `search-forge-docs`), plus the installed `@forge/kvs@2.1.2` typings.
+
+| ID | Claim | Consequence |
+|---|---|---|
+| **V26** | "Value size \| 240 KiB \| Maximum size of a single persisted value (in RAW)". | **This is the constraint that forced chunking.** A 500-file PR with widespread violations serialises to ~3.76 MB (M29), sixteen times the limit. |
+| V27 | "Key length \| 500"; "Key format \| `/^(?!\s+$)[a-zA-Z0-9:._\s-#\]+$/`". | The core's cache identity contains `|`, `/`, `@`, `#` — three outside the charset. Hence `storeKey` hashes it: `snapshot.<64 hex>` = 73 chars. |
+| V28 | "Object depth \| 31". | Snapshots are 4 deep (snapshot → verdicts[] → verdict → scalar). Not close. |
+| V29 | "Request rate (RPS) \| 1000"; "Read (10KB request per min) \| 4000"; "Write (10KB request per min) \| 4000"; "Request sizes are rounded up to the nearest 10KB… a request with a payload of 65KB will be rounded up to 70KB, resulting in a count of 7 requests". | **Cost is per 10 KB, not per call.** A 163 837-byte chunk costs 17 write units, so a 23-chunk publication costs ~400 write units of the 4000/minute budget. Batching would cut this materially. |
+| **V30** | Transactions: "Each transaction can contain a maximum of 25 operations", "Each key can only be used once in a transaction", "Each transaction is limited to a payload size of 4MB", and a transaction is "treated as a single **Write** operation". | 25 ops × 240 KiB ≈ 6 MB, so the 4 MB payload cap binds first. A 23-chunk + 1-manifest publication (24 ops) *just* fits one transaction in op count but not in payload (3.9 MB of chunk data plus JSON overhead). The implementation therefore does **not** use transactions — see U26. |
+| **V31** | Batch operations exist and "use rate limits more efficiently and can be 5 times faster"; "10 individual writes of 1KB each will be counted as 100KB of limit use. However, if set in a single batch operation, it will count as 10KB of use." | **Not used yet**, deliberately: `batchSet` returns `{successfulKeys, failedKeys}` and does not guarantee order or atomicity, so the write path would need per-key failure handling before it is worth the change. Recorded as U27 rather than adopted unmeasured. |
+| V32 | "You don't need to include any identifiers for apps or installations in your key. Internally, Forge automatically prepends an identifier to every key, mapping it to the right app and installation." | **U10 resolved:** storage is partitioned per app + installation by the platform, so two installations cannot read each other's rows even with an identical key. The app still includes workspace/repo/PR/SHA in the key, because one installation can span many repositories. |
+| V33 | `@forge/kvs` typings: `get<T>(key): Promise<T \| undefined>`, `set<T>(key, value, options?): Promise<void>`, `batchSet`, `batchGet`, `delete`, `transact`, `query`. Implementation converts a `KEY_NOT_FOUND` API error to `undefined` (`out/storage-api.js`, `handleKeyNotFound`). | **U5 and U14 resolved.** The package is `@forge/kvs` 2.1.2, missing key is `undefined` and not a throw, and no KVS method was invented. |
+| V34 | "Forge hosted storage retains data for 28 days after uninstallation"; reinstalling does **not** restore it automatically. | Evidence rows vanish on uninstall/reinstall. Acceptable: the merge check recomputes rather than depending on history. |
+| **V35** | Forge Object Store: "not supported on Bitbucket apps". | **Rules out the obvious "just store the big blob" escape.** Chunking in KVS is the only hosted option for a Bitbucket app; SQL would be the alternative and is not needed at these sizes. |
+
 ## UNKNOWN — open gates
 
 | ID | Question | Settles it |
@@ -55,19 +114,27 @@ These are **local** results. Nothing here is evidence about the Forge runtime.
 | U2 | Function execution timeout / memory on the chosen runtime | Deployed probe |
 | U3 | App bundle size limit; does `typescript` fit? | `forge deploy` |
 | U4 | Availability of `fs`, `child_process`, `vm`, workers, `eval` in the Forge runtime | Deployed probe |
-| U5 | Storage item/collection limits; KVS vs Forge Storage vs SQL semantics and isolation | Storage docs read |
+| U5 | ~~Storage item/collection limits; KVS vs Forge Storage vs SQL semantics and isolation~~ | **RESOLVED by V26–V33.** 240 KiB per value, 500-char keys, per-installation partitioning, `undefined` for a missing key. |
 | U6 | `api.fetch` egress model, rate limits, and Bitbucket API latency from inside a function | Docs + deployed probe |
 | U7 | Forge pricing, free allowance, invocation overage | Pricing page (never assume "free") |
 | U8 | Rovo module keys and release status | Rovo module reference |
 | U9 | Teamwork Graph API shape (overview states GraphQL only; an app may call the API **or** ship a connector, not both) | TWG API reference |
-| U10 | Cross-tenant storage isolation guarantees | Storage docs |
+| U10 | ~~Cross-tenant storage isolation guarantees~~ | **RESOLVED by V32:** Forge prepends an app+installation identifier to every key, so keys cannot collide across installations. |
 | U11 | Whether `rovo:mcp` exists as a manifest module | Rovo module reference |
 | U12 | Async analysis trigger mechanism — **downgraded**: not needed for M0–M3 under a sync-first design; still the answer for large PRs | `.../runtime-reference/async-events-api/` etc. |
 | U13 | Authoritative approver identity: transition author/ID, group membership API, whether Confluence has a native approved state | Jira REST v3 changelog + groups; Confluence REST v2 |
-| U14 | **`@forge/kvs` vs `@forge/storage`** — which is current for general key-value storage and how each is imported | Storage reference pages |
+| U14 | ~~`@forge/kvs` vs `@forge/storage`~~ | **RESOLVED by V33:** `@forge/kvs` 2.1.2 is the current package; the legacy `storage` module inside `@forge/api` stopped receiving features 2025-03-17. |
+| **U26** | Is a single transaction (≤25 ops, ≤4 MB) better than the current chunk-then-manifest order? A 23-chunk publication is 24 ops — inside the op limit, but 3.9 MB of chunks plus JSON overhead is at the payload edge, and a 1000-file violating PR would exceed both. | Deployed probe: measure whether `transact().execute()` rejects an over-payload batch and what error it gives. Until then, sequential writes plus a read-back are the safe shape. |
+| **U27** | Does `batchSet` report partial failure reliably enough to replace the sequential write loop? It returns `{successfulKeys, failedKeys}` and is 5× faster per V31. | Deployed probe with an induced failure; the read-back would still be the authority. |
+| **U28** | Real KVS write/read latency for a 163 837-byte value from a merge-check invocation, and whether the 4000-units/minute budget is per app or per installation in practice. | Deployed probe (M30/M31 are fixture numbers only). |
+| **U29** | Does the KVS 240 KiB limit apply to the platform's serialisation or to the JSON we send? If the platform re-serialises with escaping, a value at 239 KiB could still be rejected. | Deployed probe; the 160 KiB chunk budget assumes the platform adds under 33% overhead. |
+
 | U15 | Scope strings for Confluence / Jira / repository reads (only V4 known) | `.../manifest-reference/permissions` |
 | U16 | ~~Does the payload carry SHAs?~~ | **RESOLVED: no (V8)** |
-| **U17** | **How many API calls and how much wall-clock a check needs to turn `pullrequest.id` into a diff** — i.e. the true per-invocation cost of sync-first | Deployed probe against a real PR |
+| **U17** | **How many API calls and how much wall-clock a check needs to turn `pullrequest.id` into a diff** — i.e. the true per-invocation cost of sync-first | **Request count RESOLVED by M25 (202 requests for 200 files).** Wall-clock still needs a deployed probe |
+| U23 | Does a 200-file source fetch finish inside one merge-check invocation's unknown wall-clock budget? | Deployed probe; the adapter blocks on its own budget rather than assuming |
+| U24 | Does `AbortSignal.timeout` actually abort a `requestBitbucket` call, or does the SDK ignore the signal? | Deployed probe — no local evidence either way |
+| U25 | Are `read:pullrequest:bitbucket` + `read:repository:bitbucket` granted on install without an admin re-consent prompt? | Install on a real workspace |
 | U18 | Whether a Forge function handler must be a *default* export, and whether `forge/mergeCheck.handler` resolves the `handler` named export under a custom `src/` root | `forge deploy` (or the CLI bundler) — **not** inferable from the manifest schema |
 | U19 | Whether the platform runs a `bitbucket:mergeCheck` function before or after the `on-merge` merge commit is created when configured Required | Deployed test; docs say "prior to the merge completing" (V10) but not whether the response can still abort |
 
@@ -77,7 +144,9 @@ These are **local** results. Nothing here is evidence about the Forge runtime.
 |---|---|
 | "The merge check recomputes the inputs hash from live policy, cheaply." | Dead. The payload has only a PR id (V8), so even *locating* the revision costs an API call. Freshness must be designed around measured cost, not assumed cheap. |
 | "`on-merge` is a post-merge reporting trigger." | False. It runs **prior to the merge completing** and can abort it (V10). It is the blocking trigger. |
-| "`@forge/kvs` is confirmed as the storage package." | Not confirmed. `@forge/storage` also exists with a different description (V13). |
+| "`@forge/kvs` is confirmed as the storage package." | **Now true, and verified.** `@forge/kvs` 2.1.2 is installed and is what the storage reference documents (V33). The earlier "`@forge/storage` also exists" doubt is resolved: nothing in the app or its dependencies uses it. |
+| "The analysis path is three requests: PR, diffstat, decision." | **False.** Diffstat is metadata only and source content is one request per file (V18): 200 changed files = **202 requests** (M25). Diffstat alone cannot satisfy a rule that reads file contents. |
+| "`read:pullrequest:bitbucket` is the only scope needed." | **False for any content-reading check** (V14, V15). It is enough only for identity and approval metadata. |
 
 ---
 

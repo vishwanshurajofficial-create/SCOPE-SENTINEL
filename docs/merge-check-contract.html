@@ -1,0 +1,1381 @@
+<title>Merge Check Contract</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+
+<style>
+/* Layout: single reading column with a sticky source rail on wide screens.
+   Colour: cool blue-grey neutral, one blue accent; semantic colours reserved for findings. */
+
+:root {
+  --bg: #f4f6f9;
+  --surface: #ffffff;
+  --surface-sunken: #eaedf2;
+  --fg: #17202b;
+  --fg-muted: #56616f;
+  --fg-faint: #7b8794;
+  --line: #dbe1e9;
+  --line-strong: #c3ccd7;
+  --accent: #23559e;
+  --accent-soft: #e4ecf8;
+  --ok: #1c6b46;
+  --ok-soft: #e2f0e8;
+  --warn: #875200;
+  --warn-soft: #fbf0d9;
+  --danger: #a4232a;
+  --danger-soft: #fbe6e7;
+  --code-bg: #eef1f5;
+  --code-fg: #1d2a38;
+
+  --font-body: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --step--1: 0.8125rem;
+  --step-0: 1rem;
+  --step-1: 1.1875rem;
+  --step-2: 1.4375rem;
+  --step-3: 1.75rem;
+  --step-4: 2.125rem;
+
+  --radius: 6px;
+  --measure: 68ch;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0e1319;
+    --surface: #161d26;
+    --surface-sunken: #1c2530;
+    --fg: #e4e9f0;
+    --fg-muted: #a3aeba;
+    --fg-faint: #7d8896;
+    --line: #28323e;
+    --line-strong: #3a4655;
+    --accent: #8fb4ea;
+    --accent-soft: #1c2a3d;
+    --ok: #6fc79a;
+    --ok-soft: #12291f;
+    --warn: #e0b25e;
+    --warn-soft: #2b2314;
+    --danger: #f08a8d;
+    --danger-soft: #2e1a1c;
+    --code-bg: #1b2431;
+    --code-fg: #cfdae8;
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --bg: #0e1319;
+  --surface: #161d26;
+  --surface-sunken: #1c2530;
+  --fg: #e4e9f0;
+  --fg-muted: #a3aeba;
+  --fg-faint: #7d8896;
+  --line: #28323e;
+  --line-strong: #3a4655;
+  --accent: #8fb4ea;
+  --accent-soft: #1c2a3d;
+  --ok: #6fc79a;
+  --ok-soft: #12291f;
+  --warn: #e0b25e;
+  --warn-soft: #2b2314;
+  --danger: #f08a8d;
+  --danger-soft: #2e1a1c;
+  --code-bg: #1b2431;
+  --code-fg: #cfdae8;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: var(--step-0);
+  line-height: 1.6;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 0 72px;
+  -webkit-font-smoothing: antialiased;
+}
+
+.page { max-width: 1080px; margin: 0 auto; }
+
+.masthead {
+  padding-block: 48px 32px;
+  border-bottom: 2px solid var(--line-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.eyebrow {
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+h1 {
+  font-size: var(--step-4);
+  line-height: 1.15;
+  font-weight: 600;
+  letter-spacing: -0.022em;
+  margin: 0;
+  text-wrap: balance;
+}
+
+.standfirst {
+  font-size: var(--step-1);
+  line-height: 1.5;
+  color: var(--fg-muted);
+  max-width: var(--measure);
+  margin: 0;
+}
+
+.meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  align-items: center;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--fg-faint);
+}
+
+.shell {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0 48px;
+  padding-top: 40px;
+}
+
+@media (min-width: 900px) {
+  .shell { grid-template-columns: 208px minmax(0, 1fr); }
+}
+
+.toc { display: none; }
+
+@media (min-width: 900px) {
+  .toc {
+    display: block;
+    position: sticky;
+    top: 24px;
+    align-self: start;
+    font-size: var(--step--1);
+    border-left: 2px solid var(--line);
+    padding-left: 16px;
+  }
+}
+
+.toc p {
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--fg-faint);
+  margin: 0 0 12px;
+}
+
+.toc ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  counter-reset: toc;
+}
+
+.toc a {
+  color: var(--fg-muted);
+  text-decoration: none;
+  display: flex;
+  gap: 9px;
+  line-height: 1.35;
+}
+
+.toc a:hover { color: var(--accent); }
+.toc a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+.toc a::before {
+  counter-increment: toc;
+  content: counter(toc, decimal-leading-zero);
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  color: var(--fg-faint);
+  padding-top: 2px;
+}
+
+main { min-width: 0; }
+
+section {
+  padding-block: 34px;
+  border-top: 1px solid var(--line);
+  scroll-margin-top: 16px;
+}
+
+section:first-child { border-top: none; padding-top: 0; }
+
+h2 {
+  font-size: var(--step-2);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  margin: 0 0 6px;
+  text-wrap: balance;
+}
+
+.deck { color: var(--fg-muted); max-width: var(--measure); margin: 0 0 26px; }
+
+h3 {
+  font-size: var(--step-1);
+  font-weight: 600;
+  margin: 30px 0 10px;
+  letter-spacing: -0.008em;
+}
+
+h3:first-of-type { margin-top: 0; }
+
+p { max-width: var(--measure); margin: 0 0 14px; }
+p:last-child { margin-bottom: 0; }
+
+ul, ol { max-width: var(--measure); margin: 0 0 14px; padding-left: 22px; }
+li { margin-bottom: 7px; }
+li::marker { color: var(--fg-faint); }
+
+strong { font-weight: 600; }
+
+.src {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  line-height: 1.5;
+  color: var(--fg-faint);
+  margin: 10px 0 0;
+  max-width: var(--measure);
+  word-break: break-all;
+}
+
+.src::before {
+  content: "source";
+  flex: none;
+  font-size: 0.625rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--fg-faint);
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  padding: 0 5px;
+  line-height: 1.6;
+}
+
+.src a { color: var(--fg-muted); text-decoration: none; border-bottom: 1px dotted var(--line-strong); }
+.src a:hover { color: var(--accent); border-bottom-color: var(--accent); }
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-mono);
+  font-size: 0.625rem;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border-radius: 3px;
+  white-space: nowrap;
+  line-height: 1.7;
+}
+
+.chip.documented { background: var(--ok-soft); color: var(--ok); }
+.chip.notdoc { background: var(--warn-soft); color: var(--warn); }
+.chip.measured { background: var(--accent-soft); color: var(--accent); }
+
+.table-wrap {
+  overflow-x: auto;
+  margin: 16px 0 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+thead th {
+  text-align: left;
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--fg-faint);
+  background: var(--surface-sunken);
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+tbody td {
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+
+tbody tr:last-child td { border-bottom: none; }
+
+td code, th code {
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  background: var(--code-bg);
+  color: var(--code-fg);
+  padding: 1px 5px;
+  border-radius: 3px;
+  white-space: nowrap;
+}
+
+td .nowrap { white-space: nowrap; }
+
+.col-key { color: var(--fg); font-weight: 500; }
+
+pre {
+  background: var(--code-bg);
+  color: var(--code-fg);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 15px 17px;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  line-height: 1.65;
+  margin: 16px 0 0;
+  tab-size: 2;
+}
+
+pre .c { color: var(--fg-faint); }
+
+.note {
+  border-left: 3px solid var(--accent);
+  background: var(--surface);
+  padding: 14px 18px;
+  border-radius: 0 var(--radius) var(--radius) 0;
+  margin: 20px 0 0;
+  max-width: var(--measure);
+}
+
+.note.warn { border-left-color: var(--warn); }
+.note.bad { border-left-color: var(--danger); }
+.note p { margin: 0; font-size: 0.9375rem; }
+
+.note-label {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 0.625rem;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  color: var(--fg-faint);
+  margin-bottom: 5px;
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+  margin-top: 18px;
+}
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 15px 16px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.card-name {
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--fg);
+  word-break: break-word;
+}
+
+.card-role {
+  font-size: 0.75rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--fg-faint);
+  font-family: var(--font-mono);
+}
+
+.card p { font-size: 0.875rem; margin: 0; color: var(--fg-muted); max-width: none; }
+
+.map-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px 16px;
+  align-items: center;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.map-row:last-child { border-bottom: none; }
+.map-desc { min-width: 0; }
+.map-desc b { display: block; font-weight: 600; font-size: 0.9375rem; }
+.map-desc span { font-family: var(--font-mono); font-size: 0.75rem; color: var(--fg-faint); word-break: break-word; }
+
+.lz {
+  display: inline-block;
+  font-family: var(--font-body);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 2px 8px;
+  border-radius: 3px;
+  white-space: nowrap;
+}
+
+.lz.danger { background: var(--danger-soft); color: var(--danger); }
+.lz.warn { background: var(--warn-soft); color: var(--warn); }
+.lz.ok { background: var(--ok-soft); color: var(--ok); }
+.lz.info { background: var(--accent-soft); color: var(--accent); }
+
+footer {
+  margin-top: 24px;
+  padding-top: 24px;
+  border-top: 2px solid var(--line-strong);
+  font-size: var(--step--1);
+  color: var(--fg-faint);
+  max-width: var(--measure);
+}
+
+footer p { margin: 0 0 10px; }
+
+@media (max-width: 620px) {
+  h1 { font-size: 1.875rem; }
+  .masthead { padding-block: 32px 24px; }
+  section { padding-block: 26px; }
+  .map-row { grid-template-columns: 1fr; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}
+</style>
+
+<div class="page">
+
+  <header class="masthead">
+    <div class="eyebrow">SCOPE-SENTINEL &middot; platform contract</div>
+    <h1>Merge check contract and findings UI</h1>
+    <p class="standfirst">
+      What the <code>bitbucket:mergeCheck</code> module requires in the manifest, exactly what it hands your
+      function and expects back, and which Atlassian components fit a pull-request findings dashboard.
+    </p>
+    <div class="meta-row">
+      <span>Retrieved 2026-11-19</span>
+      <span class="sep">/</span>
+      <span>Forge MCP &mdash; official docs</span>
+      <span class="sep">/</span>
+      <span>Forge UI Kit catalog 2.14.0</span>
+    </div>
+  </header>
+
+  <div class="shell">
+
+    <nav class="toc" aria-label="Contents">
+      <p>Contents</p>
+      <ol>
+        <li><a href="#manifest">Manifest requirements</a></li>
+        <li><a href="#triggers">Triggers and levels</a></li>
+        <li><a href="#invoke">Invocation contract</a></li>
+        <li><a href="#gap">What the payload lacks</a></li>
+        <li><a href="#delta">Against your manifest</a></li>
+        <li><a href="#surface">Where the dashboard lives</a></li>
+        <li><a href="#components">Component selection</a></li>
+        <li><a href="#mapping">Severity mapping</a></li>
+        <li><a href="#states">Required states</a></li>
+        <li><a href="#coverage">Coverage notes</a></li>
+      </ol>
+    </nav>
+
+    <main>
+
+      <section id="manifest">
+        <h2>Manifest requirements</h2>
+        <p class="deck">
+          Five properties, two of them conditional on how you host the check logic. The module is an
+          array entry under <code>modules</code>, alongside a <code>function</code> entry it names by key.
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Property</th><th>Type</th><th>Required</th><th>What it does</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="col-key"><code>key</code></td>
+                <td>string</td>
+                <td><span class="chip documented">Yes</span></td>
+                <td>A key other modules refer to. Must be unique within the manifest. Regex <code>^[a-zA-Z0-9_-]+$</code>.</td>
+              </tr>
+              <tr>
+                <td class="col-key"><code>function</code></td>
+                <td>string</td>
+                <td><span class="chip documented">unless endpoint</span></td>
+                <td>Key of the <code>function</code> module that defines the check behaviour. That function must return a check result.</td>
+              </tr>
+              <tr>
+                <td class="col-key"><code>endpoint</code></td>
+                <td>string</td>
+                <td><span class="chip documented">unless function</span></td>
+                <td>Key of a Forge Remote endpoint, if the logic runs in your own backend instead of a Forge function.</td>
+              </tr>
+              <tr>
+                <td class="col-key"><code>name</code></td>
+                <td>string or i18n object</td>
+                <td><span class="chip documented">Yes</span></td>
+                <td>The check name shown throughout the Bitbucket UI, including on the merge button's check list.</td>
+              </tr>
+              <tr>
+                <td class="col-key"><code>description</code></td>
+                <td>string or i18n object</td>
+                <td><span class="chip documented">No</span></td>
+                <td>Shown in repository settings, next to the enable/disable toggle.</td>
+              </tr>
+              <tr>
+                <td class="col-key"><code>triggers</code></td>
+                <td>string[]</td>
+                <td><span class="chip documented">Yes, &ge;1</span></td>
+                <td>The events this check subscribes to. See the trigger table below.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="src"><a href="https://developer.atlassian.com/platform/forge/manifest-reference/modules/bitbucket-merge-check/">developer.atlassian.com/platform/forge/manifest-reference/modules/bitbucket-merge-check/</a></p>
+
+        <p>
+          An i18n object is <code>{ i18n: &lt;string&gt; }</code> where the string is a translation key;
+          that is the only key it accepts, and it is required inside the object.
+        </p>
+
+        <h3>The documented shape</h3>
+        <p>The reference page's own example, which is the shape your manifest already follows:</p>
+
+<pre>modules:
+  bitbucket:mergeCheck:
+    - key: my-bitbucket-custom-merge-check
+      function: check-function-impl
+      name: My first custom merge check
+      description: This is my first check
+      triggers:
+        - on-code-pushed
+  function:
+    - key: check-function-impl
+      handler: index.myCheckFunction</pre>
+
+        <h3>Rules that bite</h3>
+        <ul>
+          <li>
+            <strong>The check name is user-facing copy, not an identifier.</strong> It appears on the
+            pull request beside the pass/fail state, so make it a noun phrase a reviewer recognises.
+          </li>
+          <li>
+            <strong>One module is one check, with an independent result.</strong> If you need to report
+            several verdicts separately, that is several module entries, each with its own key.
+          </li>
+          <li>
+            <strong>A <code>function</code> key is capped at 23 characters</strong> and matches
+            <code>^[a-zA-Z0-9_-]+$</code>. The merge-check module key itself has no length cap.
+          </li>
+          <li>
+            <strong><code>handler</code> format is <code>file.function</code></strong> &mdash;
+            <code>index.myCheckFunction</code> calls <code>myCheckFunction</code> defined in
+            <code>index.js</code> in the app's <code>src</code> directory.
+          </li>
+          <li>
+            <strong><code>timeoutSeconds</code> will not help you.</strong> It applies only to scheduled
+            triggers and async-event consumers; the docs state it does not affect other functions.
+          </li>
+        </ul>
+        <p class="src"><a href="https://developer.atlassian.com/platform/forge/manifest-reference/modules/function/">developer.atlassian.com/platform/forge/manifest-reference/modules/function/</a></p>
+
+        <h3>Permissions and runtime</h3>
+        <p>
+          The merge-check module page documents exactly <em>one</em> scope:
+          <code>read:pullrequest:bitbucket</code>. That is enough to read the pull request, and
+          <strong>not enough to read the code in it</strong>. The OpenAPI specs put
+          <code>/diffstat/{spec}</code> and <code>/src/{commit}/{path}</code> behind
+          <code>read:repository:bitbucket</code>, so a check that inspects source files must declare
+          both. Runtime memory is <strong>512&nbsp;MB per invocation</strong>, and
+          <code>app.runtime.name</code> accepts <code>nodejs24.x</code>, <code>nodejs22.x</code> or
+          <code>nodejs20.x</code>, with <code>nodejs24.x</code> now marked recommended and Node 20 past
+          end-of-life.
+        </p>
+<pre>permissions:
+  scopes:
+    - read:pullrequest:bitbucket   <span class="c"># PR, SHAs, participants[]</span>
+    - read:repository:bitbucket    <span class="c"># diffstat + /src/{commit}/{path}</span>
+  <span class="c"># storage:app if you use KVS / Forge storage</span>
+
+app:
+  runtime:
+    name: nodejs24.x   <span class="c"># nodejs22.x still valid</span>
+    memoryMB: 512</pre>
+        <p class="src"><a href="https://developer.atlassian.com/platform/forge/function-reference/nodejs-runtime/">developer.atlassian.com/platform/forge/function-reference/nodejs-runtime/</a> &middot; scopes per operation from the Bitbucket OpenAPI spec (<code>x-atlassian-oauth2-scopes</code>)</p>
+      </section>
+
+      <section id="triggers">
+        <h2>Triggers and configuration levels</h2>
+        <p class="deck">
+          Three triggers, all documented. Two are pre-merge, and one of those is the only genuine
+          blocking gate.
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Trigger</th><th>Type</th><th>When it fires</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>on-code-pushed</code></td>
+                <td class="nowrap">pre-merge</td>
+                <td>Every time new or updated commits land on the source branch.</td>
+              </tr>
+              <tr>
+                <td><code>on-reviewer-status-changed</code></td>
+                <td class="nowrap">pre-merge</td>
+                <td>When a reviewer's status changes to <em>Approved</em> or <em>Changes Requested</em>, including a reset caused by a branch restriction, which is Premium-only. Adding or removing reviewers does <strong>not</strong> fire it; only a status change does.</td>
+              </tr>
+              <tr>
+                <td><code>on-merge</code></td>
+                <td class="nowrap">on-merge</td>
+                <td>As part of the merge itself: all <code>on-merge</code> checks run <strong>prior to the merge completing</strong>. If the check fails and is configured Required, the merge is aborted. Retrying means the user attempts the merge again.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="src"><a href="https://developer.atlassian.com/platform/forge/manifest-reference/modules/bitbucket-merge-check/">bitbucket-merge-check/ &mdash; "Triggers"</a></p>
+
+        <p>
+          Subscribing to both <code>on-code-pushed</code> and <code>on-merge</code> is what the docs
+          describe as the expected pattern: a quality gate wants the early signal, a merge gate wants the
+          last word. The retry semantics are why the decision function must be idempotent &mdash; it will
+          be called repeatedly for the same revision.
+        </p>
+
+        <h3>Where a check can be configured, and who can do it</h3>
+        <ul>
+          <li>
+            Installing the app is not enough. <strong>A workspace admin must first enable the
+            "Custom merge checks" feature</strong> in workspace settings; only then can the check be
+            configured.
+          </li>
+          <li>
+            After that an admin can enable it at <strong>workspace, project or repository</strong> level,
+            choose the <strong>target branch pattern</strong> it runs against, and set it
+            <strong>Required</strong> or <strong>Not required</strong>.
+          </li>
+          <li>
+            If the same check is configured at several levels it <strong>runs once per level</strong>. A
+            failure at any level where it is Required blocks the merge, even if another level has it Not
+            required.
+          </li>
+          <li>
+            Unlike ordinary Forge triggers, <strong>the function is only invoked on repositories where the
+            check is enabled</strong>. Repos that never opt in cost you nothing.
+          </li>
+        </ul>
+        <p class="src"><a href="https://developer.atlassian.com/platform/forge/manifest-reference/modules/bitbucket-merge-check/">bitbucket-merge-check/ &mdash; module overview and note</a></p>
+
+        <div class="note warn">
+          <span class="note-label">Operational consequence</span>
+          <p>
+            Branch-pattern filtering is the admin's job, not yours. The check does not need to decide
+            whether it should be running &mdash; if it is invoked, it is expected to answer.
+          </p>
+        </div>
+      </section>
+
+      <section id="invoke">
+        <h2>Invocation contract</h2>
+        <p class="deck">
+          The payload identifies the pull request and the trigger. The response is two fields. Everything
+          else, including whether you stored anything, is handled by Bitbucket.
+        </p>
+
+        <h3>Payload</h3>
+        <p>Every invocation receives one argument. The documented TypeScript reference, verbatim:</p>
+<pre>interface Workspace  { uuid: string }
+interface Repository { uuid: string }
+interface PullRequest { id: number }
+interface Trigger    { type: string }
+
+interface MergeProperties {
+  commitMessage: string           <span class="c">// truncated at 1000 characters</span>
+  commitMessageTruncated: boolean
+  mergeStrategy: string
+  closeSourceBranch: boolean
+}
+
+interface PRCheckEvent {
+  workspace: Workspace;
+  repository: Repository;
+  pullrequest: PullRequest;
+  trigger: Trigger;
+  mergeProperties?: MergeProperties;   <span class="c">// on-merge only</span>
+}</pre>
+        <p class="src"><a href="https://developer.atlassian.com/platform/forge/manifest-reference/modules/bitbucket-merge-check/">bitbucket-merge-check/ &mdash; "Invocation payload" and "Type reference"</a></p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Field</th><th>Available</th><th>Note</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>workspace.uuid</code></td><td class="nowrap">always</td><td>Braced UUID form in the examples, e.g. <code>{cc8e193d-…}</code>.</td></tr>
+              <tr><td><code>repository.uuid</code></td><td class="nowrap">always</td><td>Repository UUID, not a slug. The REST path accepts either.</td></tr>
+              <tr><td><code>pullrequest.id</code></td><td class="nowrap">always</td><td>Integer, unique only within its repository.</td></tr>
+              <tr><td><code>trigger.type</code></td><td class="nowrap">always</td><td>The trigger name, e.g. <code>on-code-pushed</code>.</td></tr>
+              <tr><td><code>mergeProperties</code></td><td class="nowrap">on-merge only</td><td>Merge message (truncated at 1000 chars), truncation flag, strategy, close-source-branch flag.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="note bad">
+          <span class="note-label">Documentation defect, worth knowing before you build on it</span>
+          <p>
+            The page's <em>on-merge</em> example payload shows <code>"type": "on-code-pushed"</code> inside
+            a payload that includes <code>mergeProperties</code>. That is an error in the docs, not a
+            platform behaviour. Branch on <code>mergeProperties</code> being present, not on
+            <code>trigger.type</code> agreeing with the example.
+          </p>
+        </div>
+
+        <h3>Response</h3>
+<pre>interface MergeCheckResponse {
+  success: boolean;   <span class="c">// required — false prevents the merge</span>
+  message?: string;   <span class="c">// optional — shown to the user as the failure reason</span>
+}</pre>
+        <p class="src"><a href="https://developer.atlassian.com/platform/forge/manifest-reference/modules/bitbucket-merge-check/">bitbucket-merge-check/ &mdash; "Response payload"</a></p>
+
+        <ul>
+          <li>
+            <strong>A thrown exception is treated as a failure.</strong> The docs: "If any exceptions are
+            thrown when executing the check logic, the check result will be treated as a failure." The
+            user can rerun failed checks individually.
+          </li>
+          <li>
+            <strong>You do not store the result and you do not post it anywhere.</strong> Bitbucket's Forge
+            infrastructure handles and stores each result; the function's only responsibility is to
+            return the response payload.
+          </li>
+          <li>
+            <strong>Four of the six things in the UI come from your manifest or the admin's settings,
+            not your response.</strong> The result comes from <code>success</code>, the message from
+            <code>message</code>, and the name from the module's <code>name</code>; the configured branch
+            and configured resource level are read from the admin configuration.
+          </li>
+        </ul>
+
+        <h3>What the contract means in practice</h3>
+        <ul>
+          <li>
+            <strong>Fail-closed is already the platform's default.</strong> Your explicit
+            <code>{ success: false }</code> is still worth returning, because it produces a controlled
+            message rather than a generic crash notice, but a throw cannot turn into an accidental allow.
+          </li>
+          <li>
+            <strong>The message is customer-facing.</strong> It is rendered to the person trying to merge,
+            so it must say what to do. Internal detail belongs in <code>console.log</code>, which is what
+            <code>src/forge/mergeCheck.ts</code> already does.
+          </li>
+          <li>
+            <strong>Repeated invocation is guaranteed.</strong> Multiple configured levels, plus user
+            retries, plus the <code>on-code-pushed</code>/<code>on-merge</code> pair. A decision must be a
+            pure function of the facts, never of "have I already run".
+          </li>
+        </ul>
+      </section>
+
+      <section id="gap">
+        <h2>What the payload lacks</h2>
+        <p class="deck">
+          The payload carries no commit hashes, no diff, no changed-file list, and no pull request state.
+          Turning <code>pullrequest.id</code> into something analysable costs REST calls &mdash; and the
+          count is not three.
+        </p>
+
+        <p>
+          The documented payload fields are exhaustive &mdash; there is nothing else in
+          <code>PRCheckEvent</code>. So the check must fetch:
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Need</th><th>Endpoint</th><th>Field</th><th>Scope</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Source and target SHAs</td>
+                <td><code>GET /2.0/repositories/{workspace}/{repo_slug}/pullrequests/{id}</code></td>
+                <td><code>source.commit.hash</code>, <code>destination.commit.hash</code></td>
+                <td><code>read:pullrequest:bitbucket</code></td>
+              </tr>
+              <tr>
+                <td>Changed files &mdash; <em>metadata only</em></td>
+                <td><code>GET …/diffstat/{source}..{destination}</code></td>
+                <td><code>values[].{status, lines_added, lines_removed, old.path, new.path}</code></td>
+                <td><code>read:repository:bitbucket</code></td>
+              </tr>
+              <tr>
+                <td>File <em>contents</em> at the source commit</td>
+                <td><code>GET …/src/{sourceSha}/{path}</code></td>
+                <td>Raw text; <code>?format=meta</code> for size, attributes, binary flag</td>
+                <td><code>read:repository:bitbucket</code></td>
+              </tr>
+              <tr>
+                <td>Approval identity</td>
+                <td><code>GET …/pullrequests/{id}</code> (same call as row 1)</td>
+                <td><code>participants[].{user.uuid, role, approved, state, participated_on}</code></td>
+                <td><code>read:pullrequest:bitbucket</code></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="src"><a href="https://developer.atlassian.com/cloud/bitbucket/rest/api-group-pullrequests/">Bitbucket Cloud REST &mdash; Pull requests</a> &middot; <a href="https://developer.atlassian.com/cloud/bitbucket/rest/api-group-commits/">Commits (diffstat)</a> &middot; <a href="https://developer.atlassian.com/cloud/bitbucket/rest/api-group-source/">Source</a> &mdash; all OpenAPI, retrieved via MCP</p>
+
+        <p>
+          Two details from the specs matter. The PR endpoint's own description says
+          <code>participants</code> and <code>reviewers</code> are returned <em>only</em> when the pull
+          request is requested by id &mdash; exactly this case, so no extra call is needed for the
+          approval signal. And <code>/pullrequests/{id}/diffstat</code> is documented as a
+          <strong>302 redirect</strong> to the repository diffstat with the PR's revspec, so calling the
+          repository endpoint directly with <code>source..destination</code> saves a round trip.
+        </p>
+
+        <h3>The real request cost</h3>
+        <p>
+          Diffstat is paginated: default page size 500, <strong>maximum 5000</strong>. Source content is
+          <em>not</em> paginated and is fetched one path per request. So:
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Pull request</th><th>Requests</th><th>Breakdown</th></tr></thead>
+            <tbody>
+              <tr><td>1 changed file</td><td class="nowrap">3</td><td>1 PR + 1 diffstat + 1 source</td></tr>
+              <tr><td>40 changed files</td><td class="nowrap">42</td><td>1 + 1 + 40</td></tr>
+              <tr><td>200 changed files</td><td class="nowrap">202</td><td>1 + 1 + 200 &mdash; <em>not three</em></td></tr>
+              <tr><td>6 000 changed files</td><td class="nowrap">6 003</td><td>1 + 2 diffstat pages + 6 000</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <p>
+          The implemented adapter caps that: a hard request budget (260 by default), a 2 MB source-byte
+          budget against the 512 MB invocation ceiling, a 10&nbsp;s per-request timeout, and skipped-path
+          reasons for deleted, binary and non-source files. Any breach returns an error and the merge
+          <strong>blocks</strong>; it never analyses a partial change set as if it were complete.
+        </p>
+
+        <div class="note warn">
+          <span class="note-label">Still unmeasured</span>
+          <p>
+            Docs state no wall-clock budget for a merge-check invocation, and <code>timeoutSeconds</code>
+            does not apply to it. Whether 200 source reads finish inside one invocation is <em>only</em>
+            answerable on a deployed probe. Until then the adapter's own budget is the guarantee, not the
+            platform's.
+          </p>
+        </div>
+
+        <div class="note warn">
+          <span class="note-label">Approval is not authorisation</span>
+          <p>
+            <code>participants[]</code> gives a Bitbucket account <code>uuid</code>, a role, an
+            <code>approved</code> flag and a timestamp. That is evidence that someone clicked Approve in
+            Bitbucket. It is <strong>not</strong> proof the change was authorised in Jira, which is why
+            the change contract requires <code>authorizedBy.transitionId</code>. The two must never be
+            conflated, and the account object here carries no Jira account id to conflate them with.
+          </p>
+        </div>
+      </section>
+
+      <section id="delta">
+        <h2>Against your current manifest</h2>
+        <p class="deck">
+          Checked line by line against the retrieved reference. The wiring matches; two details are worth
+          a decision.
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>In <code>manifest.yml</code></th><th>Documented requirement</th><th>Verdict</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>bitbucket:mergeCheck</code> array entry</td>
+                <td>Array under <code>modules</code></td>
+                <td><span class="chip documented">matches</span></td>
+              </tr>
+              <tr>
+                <td><code>key: scope-sentinel-governance-check</code></td>
+                <td>Unique, <code>^[a-zA-Z0-9_-]+$</code></td>
+                <td><span class="chip documented">valid</span></td>
+              </tr>
+              <tr>
+                <td><code>function: scope-sentinel-check</code></td>
+                <td>Key of a <code>function</code> entry; function keys cap at 23 chars</td>
+                <td><span class="chip documented">20 chars, valid</span></td>
+              </tr>
+              <tr>
+                <td><code>triggers: [on-code-pushed, on-merge]</code></td>
+                <td>Both documented; <code>on-merge</code> is the blocking one</td>
+                <td><span class="chip documented">matches</span></td>
+              </tr>
+              <tr>
+                <td><code>name</code> and <code>description</code></td>
+                <td><code>name</code> required, <code>description</code> optional</td>
+                <td><span class="chip documented">matches</span></td>
+              </tr>
+              <tr>
+                <td><code>scopes: [read:pullrequest:bitbucket]</code></td>
+                <td>Enough for the PR read, <strong>not</strong> for diffstat or source</td>
+                <td><span class="chip notdoc">needs <code>read:repository:bitbucket</code> added</span></td>
+              </tr>
+              <tr>
+                <td><code>app.runtime.name: nodejs22.x</code></td>
+                <td><code>nodejs22.x</code> valid; <code>nodejs24.x</code> now recommended</td>
+                <td><span class="chip documented">valid, behind</span></td>
+              </tr>
+              <tr>
+                <td><code>handler: forge/mergeCheck.handler</code></td>
+                <td><code>file.function</code>, resolved under <code>src</code></td>
+                <td><span class="chip notdoc">not documented</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>The two open items</h3>
+        <p>
+          <strong>Handler resolution under a custom <code>src</code> root.</strong> The docs give the
+          <code>file.function</code> format and say the file lives in <code>src</code>, with
+          <code>index.myCheckFunction</code> as the example. Nothing states whether
+          <code>forge/mergeCheck.handler</code> resolves a nested path or whether the export must be
+          default versus named. That remains a deploy-time question, not a documentation one.
+        </p>
+        <p>
+          <strong>Runtime version.</strong> <code>nodejs22.x</code> is still a supported value, so nothing
+          is broken. The docs add one warning worth carrying: adding <code>runtime.name</code> does not
+          trigger a major version upgrade, so a change to it deploys to every site automatically.
+        </p>
+      </section>
+
+      <section id="surface">
+        <h2>Where the dashboard lives</h2>
+        <p class="deck">
+          <code>bitbucket:mergeCheck</code> renders only a pass/fail line and a message. A findings
+          dashboard needs a different module. The product has several, and the choice is the design
+          decision, not a detail.
+        </p>
+
+        <div class="cards">
+          <div class="card">
+            <div class="card-role">Best fit</div>
+            <div class="card-name">bitbucket:repoPullRequestOverviewPanel</div>
+            <p>An expandable panel on the pull request's overview tab. It sits where a reviewer already is, has room for a table, and collapses when not needed.</p>
+          </div>
+          <div class="card">
+            <div class="card-role">At-a-glance</div>
+            <div class="card-name">bitbucket:repoPullRequestCard</div>
+            <p>A card in the pull request's right sidebar. Enough for a verdict and a count, not for a findings table.</p>
+          </div>
+          <div class="card">
+            <div class="card-role">On demand</div>
+            <div class="card-name">bitbucket:repoPullRequestAction</div>
+            <p>A menu item opening a modal. Right for a full-detail view or a re-run, wrong as the primary surface because it hides the evidence.</p>
+          </div>
+          <div class="card">
+            <div class="card-role">Cross-repo</div>
+            <div class="card-name">bitbucket:repoMainMenuPage</div>
+            <p>A full page under the repository's Apps navigation. For history and audits across pull requests, not for this PR's verdict.</p>
+          </div>
+        </div>
+        <p class="src"><a href="https://developer.atlassian.com/platform/forge/manifest-reference/modules/index-bitbucket/">developer.atlassian.com/platform/forge/manifest-reference/modules/index-bitbucket/</a></p>
+
+        <p>
+          All four are GA. They wire like any UI module: <code>resource</code> names a
+          <code>resources</code> entry, <code>resolver.function</code> names a <code>function</code>
+          entry, and <code>render: native</code> selects UI Kit. A module declaring a bare top-level
+          <code>function:</code> instead of <code>resource:</code> deploys but renders nothing.
+        </p>
+      </section>
+
+      <section id="components">
+        <h2>Component selection</h2>
+        <p class="deck">
+          Chosen against your real data shape &mdash; <code>Verdict</code> with
+          <code>ruleId</code>, <code>kind</code>, <code>tier</code>, <code>severity</code>,
+          <code>status</code>, <code>path</code>, <code>line</code> &mdash; not a generic findings list.
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Job</th><th>Component</th><th>Why this one</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Findings table</td>
+                <td><code>DynamicTable</code></td>
+                <td>Built-in pagination, sorting and an <code>emptyView</code> slot. Sorting per column is what a severity-first review needs.</td>
+              </tr>
+              <tr>
+                <td>Merge verdict</td>
+                <td><code>SectionMessage</code></td>
+                <td>Five appearances map onto your decision states one-to-one; <code>title</code> carries "Merge blocked", <code>children</code> the reason.</td>
+              </tr>
+              <tr>
+                <td>Severity and status</td>
+                <td><code>Lozenge</code></td>
+                <td>The documented component for "an item's status for quick recognition". Text-bearing, so it is not colour-only.</td>
+              </tr>
+              <tr>
+                <td>Counts</td>
+                <td><code>Badge</code></td>
+                <td>Documented for numeric values only, which is exactly the blocking/advisory tally.</td>
+              </tr>
+              <tr>
+                <td>Narrow the list</td>
+                <td><code>Tabs</code> / <code>TabList</code> / <code>TabPanel</code></td>
+                <td>All / Blocking / Advisory. <code>id</code> is required for accessibility.</td>
+              </tr>
+              <tr>
+                <td>No evidence yet</td>
+                <td><code>EmptyState</code></td>
+                <td>The correct component when there is no data and you need to say what happens next.</td>
+              </tr>
+              <tr>
+                <td>One finding in detail</td>
+                <td><code>Modal</code> family</td>
+                <td>Header / body / footer split; keeps the table behind it intact.</td>
+              </tr>
+              <tr>
+                <td>Rule id, path, line</td>
+                <td><code>Code</code></td>
+                <td>Inline code for identifiers inside a table cell.</td>
+              </tr>
+              <tr>
+                <td>Layout</td>
+                <td><code>Box</code>, <code>Stack</code>, <code>Inline</code></td>
+                <td>Token-backed spacing. <code>xcss</code> is accepted on <code>Box</code> and <code>Pressable</code> only.</td>
+              </tr>
+              <tr>
+                <td>Type</td>
+                <td><code>Heading</code>, <code>Text</code></td>
+                <td>Sizes are keywords (<code>"medium"</code>), colours are tokens.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="src"><a href="https://developer.atlassian.com/platform/forge/ui-kit/components/dynamic-table/">ui-kit/components/dynamic-table/</a> &middot; <a href="https://developer.atlassian.com/platform/forge/ui-kit/components/lozenge/">lozenge/</a> &middot; <a href="https://developer.atlassian.com/platform/forge/ui-kit/components/section-message/">section-message/</a> &middot; <a href="https://developer.atlassian.com/platform/forge/ui-kit/components/empty-state/">empty-state/</a></p>
+
+        <h3>Props that matter</h3>
+        <p>
+          <code>DynamicTable</code>: <code>head</code> and <code>rows</code> as <code>{ cells: [...] }</code>
+          objects; <code>label</code> for assistive technology (use <code>label</code> <em>or</em>
+          <code>caption</code>, not both); <code>sortKey</code>/<code>sortOrder</code> for a controlled
+          sort; <code>rowsPerPage</code> to turn pagination on; <code>isLoading</code> for a spinner over
+          the current page; <code>emptyView</code> for the no-rows case.
+        </p>
+        <p>
+          <code>Lozenge</code>: <code>appearance</code> accepts semantic values
+          (<code>danger</code>, <code>warning</code>, <code>success</code>, <code>information</code>,
+          <code>neutral</code>, <code>discovery</code>) plus accent hues. Keep the label to a word or two;
+          truncation at the default 200px is not focusable and therefore not accessible.
+        </p>
+        <p>
+          <code>SectionMessage</code>: <code>appearance</code> is one of
+          <code>error</code>, <code>warning</code>, <code>success</code>, <code>discovery</code>,
+          <code>information</code>; <code>children</code> is required; avoid more than two actions.
+        </p>
+
+        <div class="note warn">
+          <span class="note-label">Token trap</span>
+          <p>
+            <code>xcss</code> validates against a narrower token list than the component props do. Real
+            tokens such as <code>color.background.danger.subtle</code>,
+            <code>color.border.danger.subtle</code> and every <code>color.chart.*</code> are
+            <strong>rejected by xcss</strong>. Reach them through <code>Box backgroundColor</code> or
+            <code>Text color</code> instead. When a token is refused, the token is usually right and the
+            surface is wrong.
+          </p>
+        </div>
+      </section>
+
+      <section id="mapping">
+        <h2>Severity mapping</h2>
+        <p class="deck">
+          Your model has two axes: <code>severity</code> decides whether it can block, and
+          <code>status</code> decides what actually happened. Both need to be visible.
+        </p>
+
+        <div>
+          <div class="map-row">
+            <div class="map-desc">
+              <b>Blocking violation</b>
+              <span>severity: BLOCKING &middot; status: VIOLATION</span>
+            </div>
+            <span class="lz danger">Blocked</span>
+          </div>
+          <div class="map-row">
+            <div class="map-desc">
+              <b>Advisory violation</b>
+              <span>severity: ADVISORY &middot; status: VIOLATION</span>
+            </div>
+            <span class="lz warn">Advisory</span>
+          </div>
+          <div class="map-row">
+            <div class="map-desc">
+              <b>Could not be decided</b>
+              <span>status: INCOMPLETE &mdash; a rule could not run</span>
+            </div>
+            <span class="lz info">Not decided</span>
+          </div>
+          <div class="map-row">
+            <div class="map-desc">
+              <b>Target could not be resolved</b>
+              <span>status: UNRESOLVED &mdash; e.g. a deleted protected file</span>
+            </div>
+            <span class="lz warn">Unresolved</span>
+          </div>
+          <div class="map-row">
+            <div class="map-desc">
+              <b>Rule passed</b>
+              <span>status: VERIFIED</span>
+            </div>
+            <span class="lz ok">Passed</span>
+          </div>
+        </div>
+
+        <p>
+          <code>INCOMPLETE</code> and <code>UNRESOLVED</code> block the merge in your decision layer, so
+          they must not read as neutral information in the UI. Use <code>information</code> for
+          "not decided" only because it is paired with the explicit words; the banner above it carries the
+          <code>error</code> appearance that signals the block.
+        </p>
+
+        <h3>Decision to banner</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Decision / block reason</th><th><code>SectionMessage</code> appearance</th><th>Title</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>PASS</code></td><td><code>success</code></td><td>Evidence current, no blocking findings</td></tr>
+              <tr><td><code>FAIL</code>, <code>NOT_PASS</code></td><td><code>error</code></td><td>Merge blocked</td></tr>
+              <tr><td><code>NO_SNAPSHOT</code>, <code>INCOMPLETE</code></td><td><code>warning</code></td><td>No complete evidence for this revision</td></tr>
+              <tr><td><code>STALE_REVISION</code>, <code>POLICY_CHANGED</code>, <code>VERSION_CHANGED</code></td><td><code>warning</code></td><td>Evidence is out of date, re-run the check</td></tr>
+              <tr><td><code>STORAGE_ERROR</code>, <code>POLICY_ERROR</code>, <code>INTERNAL_ERROR</code></td><td><code>error</code></td><td>The check could not run</td></tr>
+              <tr><td><code>MALFORMED</code>, <code>TAMPERED</code></td><td><code>error</code></td><td>Stored evidence failed verification</td></tr>
+              <tr><td><code>WRONG_SUBJECT</code></td><td><code>error</code></td><td>Evidence belongs to a different pull request</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="src">Shapes from <code>src/core/decide.ts</code> and <code>src/core/policy/evaluate.ts</code> in this repository</p>
+
+        <div class="note">
+          <span class="note-label">Do not colour-code the reason alone</span>
+          <p>
+            Every <code>BlockReason</code> already carries a distinct message. The appearance is
+            reinforcement; the title and body are what a screen-reader user gets.
+          </p>
+        </div>
+      </section>
+
+      <section id="states">
+        <h2>Required states</h2>
+        <p class="deck">
+          The panel calls an API on mount, so it has more states than "has rows" and "has no rows". Each
+          one needs a designed answer.
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>State</th><th>Component</th><th>What the user sees</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Loading</td>
+                <td><code>DynamicTable</code> <code>isLoading</code></td>
+                <td>A spinner over the current page, so the layout does not jump.</td>
+              </tr>
+              <tr>
+                <td>No analysis yet</td>
+                <td><code>EmptyState</code></td>
+                <td>Header naming the gap; a primary action to run the check.</td>
+              </tr>
+              <tr>
+                <td>Analysed, zero findings</td>
+                <td><code>SectionMessage</code> <code>success</code></td>
+                <td>Not an empty table. A positive verdict is information, not absence.</td>
+              </tr>
+              <tr>
+                <td>Filtered to zero</td>
+                <td>Table <code>emptyView</code></td>
+                <td>Say the filter excluded everything and offer to clear it. Distinct from "no findings".</td>
+              </tr>
+              <tr>
+                <td>Check failed to run</td>
+                <td><code>SectionMessage</code> <code>error</code></td>
+                <td>Fixed user-facing text, no internal detail, plus a retry.</td>
+              </tr>
+              <tr>
+                <td>Too many rows</td>
+                <td><code>rowsPerPage</code></td>
+                <td>Paginate; sort blocking first by default via <code>defaultSortKey</code>.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Accessibility requirements</h3>
+        <ul>
+          <li>
+            <strong>The table needs a name.</strong> Pass <code>label</code> (or <code>caption</code>) so
+            assistive technology announces "findings table" rather than "table".
+          </li>
+          <li>
+            <strong>Status must not depend on colour.</strong> The lozenge text ("Blocked", "Advisory")
+            carries the meaning; the appearance only reinforces it.
+          </li>
+          <li>
+            <strong>Announce the async result.</strong> A list that populates after mount needs a text
+            summary ("4 blocking findings") so the outcome is not only visual.
+          </li>
+          <li>
+            <strong><code>EmptyState</code> heading level is configurable</strong> via
+            <code>headingLevel</code> (default 4). Set it to fit the panel's place in the page outline
+            instead of leaving a gap in heading order.
+          </li>
+          <li>
+            <strong>Never put controls in the table header.</strong> <code>DynamicTable</code>'s docs say
+            so explicitly; sort controls belong outside the head cells.
+          </li>
+        </ul>
+      </section>
+
+      <section id="coverage">
+        <h2>Coverage notes</h2>
+        <p class="deck">What was retrieved and from where, and what could not be checked.</p>
+
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Claim area</th><th>Status</th><th>Source</th></tr></thead>
+            <tbody>
+              <tr>
+                <td>Module properties, triggers, payload, response</td>
+                <td><span class="chip documented">retrieved in full</span></td>
+                <td>Forge MCP <code>search-forge-docs</code>, three-page reference</td>
+              </tr>
+              <tr>
+                <td><code>function</code> module properties and handler format</td>
+                <td><span class="chip documented">retrieved in full</span></td>
+                <td>Forge manifest reference, <code>modules/function/</code></td>
+              </tr>
+              <tr>
+                <td>Memory, runtime values, Node 20 EOL</td>
+                <td><span class="chip documented">retrieved</span></td>
+                <td>Forge <code>function-reference/nodejs-runtime/</code></td>
+              </tr>
+              <tr>
+                <td>REST endpoints and scopes for SHA / diffstat / participants / source</td>
+                <td><span class="chip documented">OpenAPI spec</span></td>
+                <td>Bitbucket Cloud REST spec via MCP</td>
+              </tr>
+              <tr>
+                <td>Diffstat pagination (default 500, max 5000) and per-path source reads</td>
+                <td><span class="chip documented">OpenAPI spec</span></td>
+                <td>Basis of the 202-request figure for 200 files</td>
+              </tr>
+              <tr>
+                <td>Adapter: payload validation, budgets, timeouts, fail-closed</td>
+                <td><span class="chip measured">123 tests pass</span></td>
+                <td><code>src/forge/{payload,bitbucket,mergeCheck}.ts</code></td>
+              </tr>
+              <tr>
+                <td>Component inventory and prop unions</td>
+                <td><span class="chip measured">catalog 2.14.0</span></td>
+                <td>Forge UI Kit component catalog, generated 2026-11-19</td>
+              </tr>
+              <tr>
+                <td>Design token grammar and <code>xcss</code> limits</td>
+                <td><span class="chip measured">retrieved</span></td>
+                <td>Forge MCP <code>atlassian-design-tokens</code></td>
+              </tr>
+              <tr>
+                <td>Per-invocation merge-check timeout budget</td>
+                <td><span class="chip notdoc">not documented</span></td>
+                <td>Needs a deployed probe</td>
+              </tr>
+              <tr>
+                <td>Whether a Required check blocks on non-Premium plans</td>
+                <td><span class="chip notdoc">not documented</span></td>
+                <td><code>on-reviewer-status-changed</code> reset is Premium-only; the merge check itself is not stated</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="note bad">
+          <span class="note-label">Tooling limitation, stated plainly</span>
+          <p>
+            The Atlassian Design System MCP server did not respond on any tool.
+            <code>ads_search_components</code>, <code>ads_get_guidelines</code> and
+            <code>ads_get_all_components</code> each timed out at 300&nbsp;s across four separate
+            attempts. The component and token guidance above therefore comes from the Forge MCP's UI Kit
+            catalog and design-token reference, which are built from the same <code>@forge/react</code>
+            types the app compiles against. What is missing as a result: explicit ADS guidance prose (the
+            "when to use lozenge vs badge" rationale pages), the <code>@atlaskit/*</code> package names
+            for a Custom UI build, and ADS accessibility guideline text. The deprecation status of
+            individual components was not verified.
+          </p>
+        </div>
+      </section>
+
+      <footer>
+        <p>
+          Documentation read 2026-11-19. The module reference page carries its own "last updated" date;
+          treat anything here as current as of that reading, not permanently.
+        </p>
+        <p>
+          Shapes referenced from this repository: <code>Verdict</code> in
+          <code>src/core/policy/evaluate.ts</code>, <code>BlockReason</code> in
+          <code>src/core/decide.ts</code>, and the manifest at <code>manifest.yml</code>.
+        </p>
+      </footer>
+
+    </main>
+  </div>
+</div>
