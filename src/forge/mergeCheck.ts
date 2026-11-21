@@ -28,7 +28,8 @@ import {
 import { forgeSnapshotStore, publish, type Publication, type SnapshotStore } from './snapshotStore.ts';
 import { validateChangeContract, contractBlocker, type JiraChangeContract } from '../core/contract/changeContract.ts';
 import { COMPILER_VERSION, compile, type CompiledPolicy } from '../core/policy/compile.ts';
-import { ANALYZER_VERSION, type EvidenceSnapshot } from '../core/evidence/snapshot.ts';
+import { ANALYZER_VERSION, cacheKey, type EvidenceSnapshot } from '../core/evidence/snapshot.ts';
+import { verdictStats } from '../core/evidence/manifest.ts';
 import { decideMerge, type MergeDecision } from '../core/decide.ts';
 import { analyze } from '../core/pipeline.ts';
 import { describeFindings, type FindingsReport } from '../core/findings.ts';
@@ -228,6 +229,9 @@ export async function check(raw: unknown, deps: Deps = defaultDeps): Promise<Che
   console.log(
     JSON.stringify({
       ...base,
+      // Correlates the push-time and merge-time invocations for one revision. Same value as the
+      // storage identity, so a log line and a stored row can be matched without guessing.
+      correlationId: cacheKey(subject),
       outcome: decision.reason,
       sourceSha: facts.pr.sourceSha,
       destinationSha: facts.pr.destinationSha,
@@ -239,12 +243,14 @@ export async function check(raw: unknown, deps: Deps = defaultDeps): Promise<Che
       policies: policies.map((policy) => policy.contractId),
       snapshotId: snapshot.snapshotId,
       findings: findings.summary,
-      // Evidence volume, not evidence content: enough to see that a large PR was chunked.
+      // Evidence volume and per-rule counts, not evidence content: enough to see that a large PR
+      // was chunked and what blocked, without copying source or verdict payloads into logs.
       evidence: {
         chunks: publication?.chunks ?? 0,
         bytes: publication?.bytes ?? 0,
         writes: publication?.writes ?? 0,
         reads: publication?.reads ?? 0,
+        rules: verdictStats(snapshot.verdicts).ruleCounts,
       },
       ms: {
         facts: factsMs,

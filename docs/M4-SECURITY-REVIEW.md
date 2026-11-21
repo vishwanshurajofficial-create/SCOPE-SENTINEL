@@ -99,10 +99,13 @@ addressing gives detection, not immutability.**
 ## 4. Log disclosure
 
 The invocation log carries: workspace/repository UUIDs, PR id, trigger, source and destination SHA,
-changed/fetched/skipped counts, request count, contract ids, `snapshotId`, the findings *summary*
-string, evidence volume (chunks, bytes, writes, reads) and per-phase timings.
+changed/fetched/skipped counts, request count, contract ids, `snapshotId`, a `correlationId` (the
+storage identity, so a log line and a stored row can be matched), the findings *summary* string,
+evidence volume (chunks, bytes, writes, reads), the per-rule aggregates (counts, severities, blocking
+flag, up to five representative `path:line` locations) and per-phase timings.
 
-It carries **no source text, no file contents, no verdict payloads**. The full evidence exists only
+It carries **no source text, no file contents, no verdict payloads**. The per-rule sample is
+`path:line`, not the finding's `detail`, and the aggregates are counts. The full evidence exists only
 in KVS; the log is not a copy of it. On an uncaught throw the handler logs the message and stack once
 and returns a fixed string, so internal detail never reaches Bitbucket's UI.
 

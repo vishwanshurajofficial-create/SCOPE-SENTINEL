@@ -495,3 +495,11 @@ $ forge login / forge deploy              → NOT RUN. Interactive auth this ses
 So: no deploy, no live PR, no live KVS call. Every storage number above is a fixture store and a
 local `TextEncoder`. Nothing here is evidence about Forge storage latency, the 240 KiB measurement
 boundary (U29), or the transaction payload edge (U26).
+
+### Follow-up: log fields
+
+The invocation log now also carries `correlationId` (the storage identity) and per-rule aggregates
+(counts, severities, blocking flag, up to five `path:line` samples), so a log line can be matched to a
+stored row and a large PR's shape is visible without copying verdict payloads into logs. Verified
+locally: the emitted line parses, contains no source text, and the `no-db` aggregate reads
+`{"verdicts":3,"violations":3,"files":3,"severities":["BLOCKING"],"blocking":true,"sample":[...]}`.
