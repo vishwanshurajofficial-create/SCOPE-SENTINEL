@@ -76,7 +76,8 @@ because that is the identifier confusion the brief asked about.
    actually be present in the resolver context (U34); `parseAdminContext` refuses if they are not.
    Second, `GET /2.0/user/workspaces/{ws}/permissions/repositories?pagelen=100&page=N` must return the
    caller's effective permission, and must include a workspace administrator whose right is only
-   implicit, under the existing `read:repository:bitbucket` scope (U35). The code walks every page and
+   implicit, under the existing `read:repository:bitbucket` scope (U35). The code requires
+   `workspaceId` in UUID form (a slug is refused), so the live form is part of U34. The code walks every page and
    matches the exact repository UUID, so a grant after page 1 is found; an absent entry is a denial. If
    either assumption is false, every save fails closed. Confirm both before treating the page as the
    supported way to write a mapping; until then an operator can still write KVS directly.
@@ -103,8 +104,8 @@ Run in this order; each step is a gate, and a failure stops the run.
 5. Open **Repository settings → Governance** as a repository administrator and save the mapping. This
    also settles U34/U35. Repeat as a workspace administrator whose only repository right is implicit
    (the U35 positive case), and as a read-only collaborator (negative control), expecting
-   `AUTHORIZATION_DENIED` with no write for the latter. Record the raw context key names once and the
-   permission response page count.
+   `AUTHORIZATION_DENIED` with no write for the latter. Record the raw context key names, the
+   `workspaceId` form (UUID or slug), and the permission response page count.
 6. Open a PR that violates a rule → expect a **block** with a policy-violation message, plus a stored
    evidence manifest. Confirm the block is on the `on-merge` invocation.
 7. Open a compliant PR → expect a **pass**.

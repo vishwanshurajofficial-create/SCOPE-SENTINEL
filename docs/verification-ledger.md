@@ -249,7 +249,7 @@ manifest valid. No deployment or live call was made.
 
 | ID | Question | Settles it |
 |---|---|---|
-| U34 | **OPEN (live).** Does a live `repoSettingsMenuPage` resolver invocation carry `workspaceId` and `extension.repository.uuid`? The installed resolver injects `accountId`, and the docs define the other two, so the implemented context contract is evidenced locally; the live values have not been observed | A deployed log of the raw context keys on one invocation |
+| U34 | **OPEN (live).** Does a live `repoSettingsMenuPage` resolver invocation carry `workspaceId` and `extension.repository.uuid`, and is `workspaceId` the UUID form this code requires? The installed resolver injects `accountId`, and the docs define the other two only as strings; the live values and forms have not been observed | A deployed log of the raw context keys and the `workspaceId` form on one invocation |
 | U35 | **OPEN (live).** Does `GET /2.0/user/workspaces/{ws}/permissions/repositories` return a workspace administrator whose right is only implicit, under `read:repository:bitbucket`? The docs say explicit access and no public repository without a grant; pagination and exact matching are implemented and fixture-tested | One deployed save as a repository admin, one as a workspace-only admin, one as a read-only collaborator; capture the response pages |
 | U36 | Does the page render correctly under the real UI Kit reconciler? It cannot run under `node --test` (bridge + reconciler) | First `forge deploy` to a dev environment |
 | U37 | Does `validateChangeContract` run twice (once in `readContract`, once in `readinessOf`) cost enough latency to matter on the settings page? | Deployed timing; it is pure and local, so the cost is CPU only |

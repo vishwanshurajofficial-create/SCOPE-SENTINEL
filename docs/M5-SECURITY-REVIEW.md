@@ -142,7 +142,7 @@ asserts the allowlist is unchanged and that no `write:`/`manage:`/`admin:` scope
 | ID | Severity | Finding | Disposition |
 |---|---|---|---|
 | C36 | MEDIUM | **The administration check has never been made against Bitbucket.** The endpoint, scope, pagination and response shape are documented and fixture-tested, but implicit workspace-admin visibility is assumed | Open — live probe in the deployment checklist. Absent/unknown answers fail closed |
-| C37 | LOW | The settings page should supply `workspaceId` and `extension.repository.uuid` per the resolver docs; the live values are still unobserved (U34) | `parseAdminContext` accepts exactly the documented resolver contract and refuses rather than guesses; one deployed context log settles it |
+| C37 | LOW | The settings page should supply `workspaceId` and `extension.repository.uuid` per the resolver docs; the live values and the `workspaceId` form (UUID, not slug) are still unobserved (U34) | `parseAdminContext` refuses rather than guesses; one deployed context log settles it |
 | C38 | LOW | `validateChangeContract` runs twice per verification (inside `readContract`, again in `readinessOf`) | Accepted: pure and local, CPU only (U37) |
 | C39 | LOW | The page shows the full workspace and repository UUIDs | Accepted: both are identifiers of the object the user is already looking at, not secrets |
 
