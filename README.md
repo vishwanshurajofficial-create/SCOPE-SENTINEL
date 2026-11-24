@@ -16,18 +16,22 @@ blocking violation. Everything else blocks.
 | M2 — Jira change contracts, import analysis | done, tested |
 | M3 — evidence snapshots, decision engine | done, tested |
 | M4 — Forge adapter, end-to-end pipeline, chunked storage | done, tested, **not deployed** |
+| M5 — repository governance admin page | done, tested, **not deployed** |
 | M5 — approvals and waivers | not started |
 
 **Nothing has been deployed.** `forge login`/`forge build`/`forge deploy` were not run: the local Node
 version is below the Forge CLI floor and this work was done under an explicit no-authentication rule.
 See `docs/gate-log.md`.
 
-**The production path is BLOCKED at the policy stage.** No live Jira or Confluence contract retrieval
-exists yet, so the default policy source returns `POLICY_UNAVAILABLE` and every merge blocks. That is
-the correct behaviour, not a bug: an empty policy list is not evidence of compliance.
+**The production path reads real Atlassian records, but has never run against Atlassian.** The
+default policy source (`forgePolicySource`) reads the governance mapping from this app's own KVS, then
+a Jira issue property, a Confluence page property (from the dedicated page-properties endpoint) and the
+Jira issue changelog — no fixtures, no cache. Every read failure, every missing record and every
+unproven approval blocks. What is *unverified* is the live integration: no Forge KVS or
+Bitbucket/Jira/Confluence call has been exercised against a real installation. See
+`docs/verification-deployment.md` for the exact blockers.
 
-Verification: 220 tests pass; `tsc --noEmit` clean; manifest valid against `@forge/manifest`;
-coverage 98.73% lines / 93.18% branch.
+Verification: 346 tests pass; `tsc --noEmit` clean; manifest valid against `@forge/manifest`.
 
 ## How it decides
 
@@ -98,7 +102,8 @@ src/core/                          pure decision logic (no platform imports)
 src/forge/mergeCheck.ts            platform entry point: validate, fetch, analyze, persist, decide
 src/forge/payload.ts               payload validation (pure, testable outside Forge)
 src/forge/bitbucket.ts             REST facts client: budgets, timeouts, per-file source reads
-src/forge/policySource.ts          policy + contract read; currently always POLICY_UNAVAILABLE
+src/forge/configRegistry.ts        the repo -> {issueKey, pageId} mapping, in this app's KVS
+src/forge/policySource.ts          real reads: Jira contract + changelog, Confluence page property
 src/forge/snapshotStore.ts         the only storage boundary: chunk, publish, read back, verify
 test/                              node:test, no framework
 scripts/validate-manifest.mjs      offline schema validation + negative control
@@ -121,8 +126,20 @@ node scripts/bench-pipeline.mjs 20
 - **Not deployed. Not integration-tested.** Everything platform-specific (timeouts, bundle size,
   Premium entitlement, the live payload, real KVS latency) is UNKNOWN. See
   `docs/verification-ledger.md`.
-- **The policy read is a stub.** `blockedPolicySource` always reports `POLICY_UNAVAILABLE`, so the
-  end-to-end production path is BLOCKED. Fixture-based tests are not live Atlassian tests.
+- **The policy read is real code, unverified live.** `forgePolicySource` reads the governance records
+  and the Jira changelog through `@forge/api`, and the mapping from this app's KVS. Fixture-based tests
+  drive that code, but no live Atlassian read has been performed. The deployment blockers are in
+  `docs/verification-deployment.md`.
+- **The admin page is built but has never rendered.** `bitbucket:repoSettingsMenuPage` (UI Kit, no
+  bundler) calls three resolver methods; the server-side service and its refusal rules are tested. The
+  page itself needs Forge's reconciler and bridge, which `node --test` cannot run, and the local Node
+  is below the CLI floor. Writing a mapping is therefore still unexercised end to end.
+- **Repository administration is checked through Bitbucket's effective-permission API, not proven
+  live.** `forgeAuthorizer` calls
+  `/2.0/user/workspaces/{workspace}/permissions/repositories` as the caller and accepts only
+  `permission: "admin"`; anything else, or an unreadable answer, refuses the write. The endpoint and
+  its `read:repository:bitbucket` scope are documented, but whether it reports implicit workspace-admin
+  rights, and whether the `repository.uuid` filter is honoured, is unobserved (ledger U35).
 - **A large PR costs one request per changed file.** 200 files = 202 requests, and whether that fits
   one invocation is unmeasured. The adapter blocks on its own budget rather than risk a partial read.
 - **`typescript` is 23 MB.** If the Forge bundler cannot ship it, the analyser needs a remote backend.
@@ -131,8 +148,10 @@ node scripts/bench-pipeline.mjs 20
   not seen. Tier B rules exist for exactly this and never block.
 - **A forged storage row with a recomputed id verifies.** The id detects inconsistent edits only;
   KVS has no immutability and last write wins.
-- **`authorizedBy.transitionId` is required but not verified** — nothing yet confirms it came from a
-  real Jira transition (M5). A Bitbucket approval is not a Jira contract authorisation.
+- **`authorizedBy.transitionId` is now verified** against the Jira changelog
+  (`src/core/contract/provenance.ts`): the transition must exist, be performed by the claimed account,
+  have changed the issue status, and carry the claimed instant. A Bitbucket approval is still not a
+  Jira contract authorisation and is never read as one.
 
 ## Reading order
 

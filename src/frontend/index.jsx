@@ -43,6 +43,7 @@ const AdminPage = () => {
   const [busy, setBusy] = useState(false);
   const [issueKey, setIssueKey] = useState('');
   const [pageId, setPageId] = useState('');
+  const [savedMapping, setSavedMapping] = useState(null);
   const [error, setError] = useState(null);
 
   const load = useCallback(async () => {
@@ -56,6 +57,7 @@ const AdminPage = () => {
         setIssueKey(result.mapping.issueKey);
         setPageId(result.mapping.pageId);
       }
+      setSavedMapping(result.mapping ?? null);
     } catch (caught) {
       // A resolver failure is not a readiness verdict. Saying so keeps a broken deployment from
       // reading as "not configured".
@@ -83,6 +85,7 @@ const AdminPage = () => {
       if (result && result.saved === true && next.mapping) {
         setIssueKey(next.mapping.issueKey);
         setPageId(next.mapping.pageId);
+        setSavedMapping(next.mapping);
       }
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'The request could not be completed.');
@@ -94,7 +97,25 @@ const AdminPage = () => {
 
   const proposed = () => ({ issueKey: issueKey.trim(), pageId: pageId.trim() });
   const denied = state === 'AUTHORIZATION_DENIED';
-  const status = state === null ? null : STATUS[state];
+  // The verdict is about the values the server actually read. If the fields have moved since then,
+  // saying "Ready" would describe fields that were never checked.
+  const dirty = readiness?.mapping
+    ? issueKey.trim() !== readiness.mapping.issueKey || pageId.trim() !== readiness.mapping.pageId
+    : false;
+  // A validation that has not been saved changes nothing about enforcement: the gate still reads the
+  // saved mapping. READY is accurate for the proposed values and misleading about what is in force.
+  const unsaved =
+    state === 'READY' &&
+    readiness?.mapping !== undefined &&
+    readiness.mapping !== null &&
+    (savedMapping === null ||
+      savedMapping.issueKey !== readiness.mapping.issueKey ||
+      savedMapping.pageId !== readiness.mapping.pageId);
+  const status = dirty
+    ? { text: 'Unverified changes', appearance: 'inprogress' }
+    : state === null
+      ? null
+      : STATUS[state];
 
   const submit = (action) => async () => {
     await run(action, proposed());
@@ -130,7 +151,14 @@ const AdminPage = () => {
               </Text>
               {status ? <Lozenge appearance={status.appearance}>{status.text}</Lozenge> : 'Unknown'}
             </Text>
-            {readiness && readiness.detail ? <Text>{readiness.detail}</Text> : null}
+            {dirty ? (
+              <Text>
+                These fields differ from the last verified values. Validate them before saving; Save
+                re-validates before writing.
+              </Text>
+            ) : readiness && readiness.detail ? (
+              <Text>{readiness.detail}</Text>
+            ) : null}
           </Stack>
 
           {error ? (
@@ -148,6 +176,21 @@ const AdminPage = () => {
                 Saving requires administration of this repository, checked by the app itself and not by this
                 page. If you administer this repository and still see this, the app has not been granted the
                 access it needs — an administrator of the app installation can check that.
+              </Text>
+            </SectionMessage>
+          ) : null}
+
+          {savedMapping && state !== 'NOT_CONFIGURED' ? (
+            <Text>
+              Saved mapping: {savedMapping.issueKey} / Confluence page {savedMapping.pageId}.
+            </Text>
+          ) : null}
+
+          {unsaved ? (
+            <SectionMessage appearance="info" title="Validated, not saved">
+              <Text>
+                Enforcement still uses the saved mapping (or stays blocked if there is none). Choose
+                Save mapping to apply these validated values.
               </Text>
             </SectionMessage>
           ) : null}

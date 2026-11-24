@@ -101,23 +101,47 @@ const UUID = /^\{?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0
  * to hash into a key: `mappingKey` would happily accept it, and two different bad strings would then
  * be two different repositories.
  */
+const BARE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** One spelling of an identity, so a bare UUID and its wrapped form never become two commits. */
+function canonicalUuid(value: string): string {
+  return BARE_UUID.test(value) ? `{${value}}` : value;
+}
+
 export function parseAdminContext(context: unknown): AdminContext | null {
   if (typeof context !== 'object' || context === null) return null;
   const c = context as Record<string, unknown>;
-  const repository = typeof c.repository === 'object' && c.repository !== null
+  const extension = typeof c.extension === 'object' && c.extension !== null
+    ? (c.extension as Record<string, unknown>)
+    : null;
+  // Resolver context (forge-resolver.md): workspaceId at the top level, and the module's extension
+  // context under `extension` — for a repository settings page that is `{ repository: { uuid } }`.
+  // The older `workspace.uuid` / `repository.uuid` spellings are accepted so the same service can be
+  // driven by a merge-check-shaped context, which carries them nested.
+  const nestedRepository = typeof c.repository === 'object' && c.repository !== null
     ? (c.repository as Record<string, unknown>)
+    : null;
+  const extensionRepository = typeof extension?.repository === 'object' && extension.repository !== null
+    ? (extension.repository as Record<string, unknown>)
     : null;
   const workspace = typeof c.workspace === 'object' && c.workspace !== null
     ? (c.workspace as Record<string, unknown>)
     : null;
-  const workspaceUuid = workspace?.uuid; // context.workspace.uuid, or context.workspace if it is the uuid
-  const repositoryUuid = repository?.uuid ?? c.repositoryUuid;
+  const principal = typeof c.principal === 'object' && c.principal !== null
+    ? (c.principal as Record<string, unknown>)
+    : null;
+  const workspaceUuid = c.workspaceId ?? workspace?.uuid;
+  const repositoryUuid = extensionRepository?.uuid ?? nestedRepository?.uuid ?? c.repositoryUuid;
   if (typeof workspaceUuid !== 'string' || !UUID.test(workspaceUuid)) return null;
   if (typeof repositoryUuid !== 'string' || !UUID.test(repositoryUuid)) return null;
-  const accountId = typeof c.accountId === 'string' && c.accountId.length > 0 ? c.accountId : undefined;
+  const accountId = typeof c.accountId === 'string' && c.accountId.length > 0
+    ? c.accountId
+    : typeof principal?.accountId === 'string' && principal.accountId.length > 0
+      ? principal.accountId
+      : undefined;
   return {
-    workspaceUuid,
-    repositoryUuid,
+    workspaceUuid: canonicalUuid(workspaceUuid),
+    repositoryUuid: canonicalUuid(repositoryUuid),
     ...(accountId === undefined ? {} : { accountId }),
   };
 }

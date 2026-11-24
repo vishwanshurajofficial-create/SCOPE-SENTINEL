@@ -91,14 +91,17 @@ const changelog = {
 
 /** One transport for the whole chain. `overrides` lets a test remove or corrupt one record. */
 function transport(
-  overrides: { contract?: unknown; changelog?: unknown; rules?: unknown; status?: number } = {},
+  overrides: { contract?: unknown; changelog?: unknown; rules?: unknown; status?: number; contractStatus?: number } = {},
 ): PolicyTransport & { calls: string[] } {
   const calls: string[] = [];
   const respond = async (target: { value: string }) => {
     calls.push(target.value);
+    const status = target.value.includes('scope-sentinel-contract')
+      ? (overrides.contractStatus ?? overrides.status ?? 200)
+      : (overrides.status ?? 200);
     const body = (value: unknown) => ({
-      ok: (overrides.status ?? 200) < 400,
-      status: overrides.status ?? 200,
+      ok: status < 400,
+      status,
       json: async () => value,
     });
     if (target.value.includes('/changelog')) return body(overrides.changelog ?? changelog);
@@ -125,24 +128,38 @@ function deps(overrides: Partial<AdminDeps> = {}): AdminDeps & { written: string
 // ---------------------------------------------------------------- context
 
 test('a context without a repository is refused rather than defaulted', () => {
-  assert.equal(parseAdminContext({ workspace: { uuid: WORKSPACE }, accountId: ACCOUNT }), null);
-  assert.equal(parseAdminContext({ repository: { uuid: REPOSITORY }, accountId: ACCOUNT }), null);
+  assert.equal(parseAdminContext({ workspaceId: WORKSPACE, accountId: ACCOUNT }), null);
+  assert.equal(parseAdminContext({ extension: { repository: { uuid: REPOSITORY } }, accountId: ACCOUNT }), null);
   assert.equal(parseAdminContext(undefined), null);
 });
 
 test('a malformed repository or workspace UUID is refused, not hashed into a key', () => {
   // "not-a-uuid" would otherwise be a perfectly valid KVS key and a different repository per typo.
   for (const bad of [
-    { workspace: { uuid: 'not-a-uuid' }, repository: { uuid: REPOSITORY } },
-    { workspace: { uuid: WORKSPACE }, repository: { uuid: '1234' } },
-    { workspace: { uuid: WORKSPACE }, repository: { uuid: '{../../etc}' } },
+    { workspaceId: 'not-a-uuid', extension: { repository: { uuid: REPOSITORY } } },
+    { workspaceId: WORKSPACE, extension: { repository: { uuid: '1234' } } },
+    { workspaceId: WORKSPACE, extension: { repository: { uuid: '{../../etc}' } } },
   ]) {
     assert.equal(parseAdminContext({ ...bad, accountId: ACCOUNT }), null);
   }
 });
 
-test('a valid context yields both UUIDs and the account', () => {
-  assert.deepEqual(parseAdminContext({ workspace: { uuid: WORKSPACE }, repository: { uuid: REPOSITORY }, accountId: ACCOUNT }), context);
+test('a valid resolver context yields both UUIDs and the account', () => {
+  // The resolver context documented for forge-resolver.md: workspaceId at the top level and the
+  // module context under `extension`. This is the shape a repo settings page actually receives.
+  assert.deepEqual(
+    parseAdminContext({ workspaceId: WORKSPACE, extension: { repository: { uuid: REPOSITORY } }, accountId: ACCOUNT }),
+    context,
+  );
+});
+
+test('a bare UUID is canonicalised, so the same repository cannot have two storage keys', () => {
+  const bare = parseAdminContext({
+    workspaceId: WORKSPACE.slice(1, -1),
+    extension: { repository: { uuid: REPOSITORY } },
+    principal: { accountId: ACCOUNT },
+  });
+  assert.deepEqual(bare, context);
 });
 
 // ---------------------------------------------------------------- read
@@ -215,10 +232,19 @@ test('an invalid issue key or page id is INVALID before any request is made', as
 });
 
 test('a missing Jira issue is INCOMPLETE, not READY and not INVALID', async () => {
-  // 404 on the contract property: the evidence has not been provided yet.
-  const d = deps({ transport: transport({ status: 404 }) });
+  // 404 on the contract property only: the changelog and rules may exist, but the evidence that names
+  // the policy has not been provided yet.
+  const d = deps({ transport: transport({ contractStatus: 404 }) });
   const readiness = await validate(context, { issueKey: ISSUE, pageId: PAGE }, d);
   assert.equal(readiness.state, 'INCOMPLETE');
+  assert.equal(readiness.stage, 'contract-absent');
+});
+
+test('a contract that is present but unreadable is INVALID, not INCOMPLETE', async () => {
+  const d = deps({ transport: transport({ contractStatus: 500 }) });
+  const readiness = await validate(context, { issueKey: ISSUE, pageId: PAGE }, d);
+  assert.equal(readiness.state, 'INVALID');
+  assert.equal(readiness.stage, 'contract');
 });
 
 test('a missing Confluence page property is INCOMPLETE', async () => {

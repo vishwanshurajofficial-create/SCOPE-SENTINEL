@@ -101,3 +101,25 @@ test('the scanners actually detect violations (negative control)', () => {
   const caught = FORBIDDEN.some((rule) => specifiers(forged).some((s) => rule.match(s)));
   assert.equal(caught, true, 'a @forge import must be caught');
 });
+
+/**
+ * The M5 decision layer follows the same rule as the core: it decides, it does not talk to a product.
+ * That is what lets `test/adminService.test.ts` prove the refusal paths with no Forge and no network.
+ */
+test('the admin decision layer imports no platform SDK', () => {
+  const service = new URL('../src/forge/adminService.ts', import.meta.url);
+  const violations = specifiers(readFileSync(service, 'utf8')).filter((specifier) =>
+    FORBIDDEN.some((rule) => rule.match(specifier)),
+  );
+  assert.deepEqual(violations, [], 'adminService.ts is testable only while it stays free of @forge/*');
+});
+
+test('only the resolver binding imports @forge/resolver', () => {
+  // One file to review for the admin surface, instead of a decision function that might also call out.
+  // (@forge/api has several legitimate adapters; the request layer is not the thing being narrowed.)
+  const forge = new URL('../src/forge', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
+  const users = files(forge).filter((file) =>
+    specifiers(readFileSync(file, 'utf8')).includes('@forge/resolver'),
+  );
+  assert.deepEqual(users.map((file) => relative(forge, file)).sort(), ['resolver.ts']);
+});

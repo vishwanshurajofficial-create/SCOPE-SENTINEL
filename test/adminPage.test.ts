@@ -90,3 +90,19 @@ test('the page renders no fixture data: no hard-coded issue key or page id', () 
 test('a key is derived from the context, not from anything the page could send', () => {
   assert.match(mappingKey({ workspaceUuid: WORKSPACE, repositoryUuid: REPOSITORY }), /^config\.[0-9a-f]{64}$/);
 });
+
+test('the page distinguishes a validated mapping from a saved one, without inventing a verdict', () => {
+  assert.match(page, /Validated, not saved/);
+  assert.match(page, /Unverified changes/);
+  // The warning is derived from the server's mapping; the page still has no READY literal.
+  assert.doesNotMatch(page, /setState\(['"](?:READY|CONFIGURED)['"]\)/);
+});
+
+test('authorization asks Bitbucket for effective repository permission, not repository existence', () => {
+  const resolver = readFileSync(new URL('../src/forge/resolver.ts', import.meta.url), 'utf8');
+  assert.match(resolver, /\/2\.0\/user\/workspaces\/\$\{[^}]+\}\/permissions\/repositories/);
+  assert.match(resolver, /permission !== 'admin'/);
+  assert.doesNotMatch(resolver, /ADMIN_CHECK_AVAILABLE/);
+  // asUser, not asApp: the answer must be about the caller, never the installation.
+  assert.match(resolver, /asUser\(\)\.requestBitbucket/);
+});

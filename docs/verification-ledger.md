@@ -81,9 +81,13 @@ Source: Bitbucket Cloud REST OpenAPI via Forge MCP `fetch-api-operation` / `get-
 | **M33** | Test suite, M4 storage hardening | `node --test test/*.test.ts` → **231 pass, 0 fail, 0 skipped** (was 220). Typecheck `tsc --noEmit` → exit 0. |
 | **M34** | Chunked persistence with the extended aggregate | 20 files/820 verdicts → 1 chunk, manifest 1 246 B; 200/200 → 1 chunk, 1 246 B; **500/20 500 → 23 chunks, largest 163 795 B, manifest 2 804 B**; 1000/1000 → 2 chunks, largest 163 788 B, manifest 1 317 B. Every value is under the 240 KiB limit; every manifest is under 3 KB. |
 | **M35** | The compaction invariant, exhaustive | Every status × kind × severity × scopeComplete × verdict-count(0–4) shape at budgets {200 B, 1 000 B, 160 KiB}: `chunkVerdicts → summarise → restore` preserves `deriveDecision`, `isComplete` and the blocking-finding count exactly. ≥100 cases per run; fails if any blocking finding is lost. |
-| **M36** | KVS operation and cost counts (fixture store) | 1 chunk → 2 writes, 4 reads; 2 chunks → 3 writes, 6 reads; **23 chunks → 24 writes, 48 reads** (publish reads each chunk to verify, then the manifest; `load` reads them again). At V29's 10 KB rounding: 1 chunk ≈ 16 write units, 23 chunks ≈ 369 write units. Local publish 5–26 ms / 440–560 ms / 20–27 ms; load+verify 1–5 ms / 105–131 ms / 5 ms for 20 / 500 / 1000 files. **Fixture store and `TextEncoder` — not KVS latency.** |
+| **M36** | KVS operation and cost counts (fixture store) | Calls and quota units are different figures and are now reported separately. 1 chunk: 2 write + 2 read *calls* (publish), 2 + 2 again on a separate `load`; 23 chunks: 24 write + 24 read calls per operation, 48 read calls if a `load` also runs. **Quota units are per value, `ceil(bytes/10 KiB)`, min 1**: a 163 8xx-byte chunk is **16 units**, the manifest is **1**, so a 23-chunk publication is **369 write units and 369 read units — not 24, and not 48**. `check()` uses publish's read-back only and never calls `load`, so one merge-check invocation bills ≈369 + 369. Units are computed from `worstCaseBytes` (M39), the same measure the store's size guard uses. Local publish 5–26 ms / 440–560 ms / 20–27 ms; load+verify 1–5 ms / 105–131 ms / 5 ms for 20 / 500 / 1000 files. **Fixture store and `TextEncoder` — not KVS latency.** |
 | **M37** | Pre-publication chunk verification | A chunk that cannot be read back, is corrupted between write and read-back, or exceeds the value limit now blocks *before* the manifest is written: no manifest row exists, so nothing points at the chunks. Tested at both the store layer and the `check()` level. |
 | **M38** | Persisted-manifest tamper check | `publish` rebuilds from the manifest it reads back, not the one it sent, and requires it to reproduce `snapshotId`. A manifest forged in place after the write (same shape, `decision: 'PASS'`) is rejected. Tested: *a manifest forged in place after publication is detected on read-back*. |
+
+| **M39** | Serialisation overhead, measured per content class (U29) | `serializedBytes` (UTF-8 of `JSON.stringify`) vs `worstCaseBytes` (conforming re-serialiser) for one verdict per class: ASCII 301/301 B (1.00×), CJK 501/801 (1.60×), emoji 601/1401 (**2.33×**, 12 escaped bytes per 4-byte char), backslash 401/601 (1.50×), tab+newline+control 401/501 (1.25×), quote 401/501 (1.25×), lone surrogate 801/901 (1.12×). **The real ceiling is 3.0×**, not 2.0×: an astral char is a surrogate *pair* (2 code units → 12 escaped bytes) against 4 UTF-8 bytes. Test asserts `worst ≤ 3 × serialized` for every class and that a chunk full of the most escaper-hostile content still stores under 160 KiB worst case. |
+| **M40** | Quota units recomputed from the stored measure | `publish` now bills `worstCaseBytes`, matching the store's size guard, so the logged `writeUnits`/`readUnits` equal what the quota charges rather than what was sent. Test walks every chunk row and asserts `units === ceil(storedBytes/10 240)` per value, that `writeUnits` is their sum, and that operations ≠ units in both directions: small revision 4 read calls / 2 units; large revision 26 read calls / 190 units. |
+| **M41** | Test suite after the policy/provenance integration | `node --test test/*.test.ts` → **262 pass, 0 fail, 0 skipped** (was 231). `tsc --noEmit` → exit 0. 31 new tests: 10 provenance, 15 policy source over an injected transport, 4 wired end-to-end, 2 storage (U29 + quota). |
 
 
 ## VERIFIED — 2026-11-20 (M4 storage: `@forge/kvs` limits and semantics)
@@ -127,7 +131,7 @@ Source: `https://developer.atlassian.com/platform/forge/limits-kvs-ce/` and
 | **U26** | Is a single transaction (≤25 ops, ≤4 MB) better than the current chunk-then-manifest order? A 23-chunk publication is 24 ops — inside the op limit, but 3.9 MB of chunks plus JSON overhead is at the payload edge, and a 1000-file violating PR would exceed both. | Deployed probe: measure whether `transact().execute()` rejects an over-payload batch and what error it gives. Until then, sequential writes plus a read-back are the safe shape. |
 | **U27** | Does `batchSet` report partial failure reliably enough to replace the sequential write loop? It returns `{successfulKeys, failedKeys}` and is 5× faster per V31. | Deployed probe with an induced failure; the read-back would still be the authority. |
 | **U28** | Real KVS write/read latency for a 163 837-byte value from a merge-check invocation, and whether the 4000-units/minute budget is per app or per installation in practice. | Deployed probe (M30/M31 are fixture numbers only). |
-| **U29** | Does the KVS 240 KiB limit apply to the platform's serialisation or to the JSON we send? If the platform re-serialises with escaping, a value at 239 KiB could still be rejected. | Deployed probe; the 160 KiB chunk budget assumes the platform adds under 33% overhead. |
+| **U29** | Does the KVS 240 KiB limit apply to the platform's serialisation or to the JSON we send? If the platform re-serialises with escaping, a value at 239 KiB could still be rejected. | **Locally bounded, platform-check still open.** `worstCaseBytes` measures the stored value under the worst escaping JSON permits (backslash → 2, any code unit > 0x7e → 6), and the budget is enforced in *those* bytes. Measured ratios (M39): ASCII 1.0×, CJK 1.6×, emoji/surrogate pairs **3.0×** (2 units × 6 bytes vs 4 UTF-8 bytes — this is the real ceiling, a 2× assumption is wrong), backslash 1.5×, controls 1.25×. A 160 KiB worst-case budget is therefore ≤ 240 KiB with the platform charging zero, and can never exceed it under any conforming escape. What is still unverified is whether the platform's own counter agrees with `worstCaseBytes`. |
 
 | U15 | Scope strings for Confluence / Jira / repository reads (only V4 known) | `.../manifest-reference/permissions` |
 | U16 | ~~Does the payload carry SHAs?~~ | **RESOLVED: no (V8)** |
@@ -177,3 +181,66 @@ Source: `https://developer.atlassian.com/platform/forge/limits-kvs-ce/` and
 | U20 | Does the adapter's source-SHA fetch → merge window matter in practice? (C21) | Deployed test with a push racing a merge |
 | U21 | Are concurrent invocations for the same PR actually possible, and does last-write-wins on a snapshot id matter? | Deployed probe; the core is idempotent by construction (M3 determinism tests) |
 | U22 | Does `console.error` (added in C20) reach Forge's log retention, and for how long? | Forge logging docs |
+
+## M5 — policy-source hardening — 2026-11-23
+
+Baseline accepted: 262 tests. After this pass: **291 pass** (29 new), `tsc --noEmit` clean, manifest
+valid. Nothing below is a live-Atlassian result; each row says what actually happened.
+
+| ID | Claim | Evidence | Status |
+|---|---|---|---|
+| M42 | The governance mapping lives in this app's KVS, keyed `config.<sha256(wsUuid\|repoUuid)>` | `test/configRegistry.test.ts`: key is hex-only in the documented charset; workspace/repository both in the key; `{a}{b}` vs `{ab}{}` produce different keys | PASS (local) |
+| M43 | No Bitbucket repository-property read remains | `test/policySource.test.ts` asserts no `/2.0/repositories/` request; `test/manifest.test.ts` asserts no `repository:admin` scope | PASS (local) |
+| M44 | The mapping write path refuses invalid input and stores nothing | `test/configRegistry.test.ts`: bad issue key/page id throws; a rejected write leaves the store empty | PASS (local) |
+| M45 | **The deprecation claim is not verified.** Atlassian's 2027-01-31 sunset of the repository application-property API and its `admin:workspace:bitbucket` requirement are user-asserted | Docs could not be fetched from this environment (`ECONNREFUSED`); no doc text is quoted anywhere in the repo | UNVERIFIED — blocker 2 in the deployment doc |
+| M46 | The rules are read from `/wiki/api/v2/pages/{id}/properties`, not `?include-properties` | `test/policySource.test.ts`: the property URL is asserted, `include-properties` is asserted absent | PASS (local) |
+| M47 | Cursor pagination follows `_links.next` without double-encoding | `route` percent-encodes interpolated values (probed: `/` → `%2F`, `%` → `%25`), so the encoded cursor is decoded once before re-interpolation; a short page stops the loop | PASS (local) |
+| M48 | The property's own `version.number` is the freshness anchor, and a missing one is a read failure | `test/policySource.test.ts`: `version: undefined` → "no property version"; the page version is never used | PASS (local) |
+| M49 | A changelog entry id is refused as a workflow transition id | `test/provenance.test.ts` + `test/policySource.test.ts`: a real changelog id, right actor/time/status, is refused **by name** | PASS (local) |
+| M50 | **A status change into any status is not an approval.** The pre-hardening check accepted a transition to "Rejected" by the right account at the right time | `test/provenance.test.ts` pins the rejection; `approvedStatus` is now required on the page property and `authorizedBy.status` on the contract | PASS (local) |
+| M51 | The changelog cannot prove a workflow transition id, so the id is a label and the effect is verified | `test/provenance.test.ts`: a bogus id cannot authorise, and cannot rescue a claim the effect does not support | PASS (local) |
+| M52 | Scope declarations are minimal and pinned | `test/manifest.test.ts`: exact five-scope allowlist; no `write:`/`manage:`/`admin:` scope; Jira and Confluence reads each covered | PASS (local) — **scope strings not doc-fetched** |
+
+### Newly UNKNOWN from M5
+
+| ID | Question | Settles it |
+|---|---|---|
+| U30 | Does `/wiki/api/v2/pages/{id}/properties` honour `key=` server-side, and does the property carry `version.number`? | Live page read (deployment checklist step 3) |
+| U31 | Is `items[].toString` reliably the target status name on a Jira status item, or does it carry an id on some issue types? | Live changelog read; the code refuses an entry whose target status is absent rather than assuming |
+| U32 | Do the five scope strings match Atlassian's current permissions reference verbatim? | Docs fetch (blocker 2) |
+| U33 | Does the KVS key derived from two UUIDs stay stable across app environments (dev vs prod partitions)? | Deployed probe |
+
+## M5 — repository governance admin experience — 2026-11-23
+
+Baseline accepted: 291 tests. After this pass: **346 pass** (55 new across four files), `tsc --noEmit`
+clean, `@forge/manifest` full-schema validation valid. **Nothing was deployed, installed or run against
+a live Atlassian product**, and — see M57 — the one tool that would have checked the resolver could not.
+
+| ID | Claim | Evidence | Status |
+|---|---|---|---|
+| M53 | `bitbucket:repoSettingsMenuPage` takes `resource` + `resolver`, and UI Kit needs `render: native` | Probed against `@forge/manifest` directly: `function`+`resource`+`resolver` and `function`+`resource` are both rejected ("required properties are 'title, function, key' or 'title, resource, key'"); without `render: native` the resource must be a *directory* containing `index.html` | PASS (local) |
+| M54 | Resource keys are capped at 23 chars and `^[a-zA-Z0-9-_]+$` | The schema rejected `scope-sentinel-settings-ui` (27 chars) twice; the shipped key is `scope-sentinel-ui` | PASS (local) |
+| M55 | The page cannot address a repository other than the one it was opened on | Repository comes from `context` only; `test/adminService.test.ts` sends `repositoryUuid` in the payload and asserts the other key is untouched and the context key holds the value | PASS (local) |
+| M56 | A saved mapping is never reported as verified | `describe()` does no product read and returns `CONFIGURED`; `test/adminService.test.ts` asserts zero transport calls on open and that the detail says "not been verified" | PASS (local) |
+| M57 | **The resolver was not statically checked.** FSRT reported `"scanned": [""]`, 0 findings, and logged `no resolver found` plus `error while running secret checker: Not a function: resolver` | `security-audit-artifacts/fsrt/`. Its silence is not a clean result | NOT RUN — see M58 |
+| M58 | OpenGrep found 0 of 44 Forge rules tripping in 22 tracked source files | `opengrep scan --config … -- src manifest.yml`, git-tracked only. The earlier 305 findings were the skill's own **deliberately vulnerable** eval fixtures under `.claude/`/`.agents/`, not this app | PASS (local) |
+| M59 | READY requires the contract, its changelog provenance, the page property **and** the compile | `test/adminService.test.ts`: READY only from a full fixture chain; empty changelog, wrong `approvedStatus`, changelog-id-as-transition, zero rules and a non-compiling rule each give INVALID/INCOMPLETE, never READY | PASS (local) |
+| M60 | Missing evidence is INCOMPLETE; wrong evidence is INVALID | A 404 on the contract is `contract-absent` → INCOMPLETE; a contract that parses and fails (no `status`, expired, revoked) is INVALID. Distinguishing them required adding `HttpError.status` and a `contract-absent` stage | PASS (local) |
+| M61 | A mapping that fails validation is not written | `save()` validates before `writeMapping` and asserts the store is empty on failure | PASS (local) |
+| M62 | A save that storage does not return is not reported as configured | A store whose `set` drops the value yields `saved: false` with "could not be read back" | PASS (local) |
+| M63 | Repository **administration** is checked server-side, and anything short of `admin` refuses the write | `forgeAuthorizer` calls the documented effective-permission endpoint as the caller (`/2.0/user/workspaces/{ws}/permissions/repositories`), under the existing `read:repository:bitbucket` scope, and accepts only `permission: "admin"`. `test/adminAuthorization.test.ts` pins admin / write / read / 401 / 403 / 404 / 5xx / 429 / throw and empty-account behaviour. The live response is unverified (U35) | PASS (local, decision logic) — live check U35 |
+| M64 | The decision layer has no platform dependency | `test/architecture.test.ts` asserts `adminService.ts` imports no `@forge/*` and only `resolver.ts` imports `@forge/resolver` | PASS (local) |
+| M65 | The page and resolver agree on the three action names and payload shape | `test/adminPage.test.ts` extracts every `invoke`/`run`/`submit` literal from the JSX and every field of `proposed()`, and asserts they match the handlers | PASS (local) |
+| M66 | The page never fabricates a verdict or fixture data | `test/adminPage.test.ts` forbids `setState('READY'|'CONFIGURED')` and sample ids outside placeholder/description text | PASS (local) |
+| M67 | The merge check's decision semantics are unchanged | The M4 decision tests (`test/mergeCheck.test.ts`, `test/pipeline.test.ts`) pass unchanged; the M5 policy-source change only reclassifies a 404 contract read from `INVALID` to absent/`INCOMPLETE`, and the merge check already blocks a null contract. No M5 change alters a pass condition | PASS (local) |
+| M68 | The page never presents a verdict about values it has not verified, and distinguishes validated from saved | The JSX derives *Unverified changes* whenever the fields differ from the last server-read mapping, and shows *Validated, not saved* when a READY mapping differs from the stored one; `test/adminPage.test.ts` forbids local READY/CONFIGURED literals | PASS (local, static) |
+| M69 | A 404 contract and an unreadable contract are separated | `test/policySource.test.ts` pins 404 → null contract + null blocker + rules still read; 500 → blocker. `test/adminService.test.ts` pins INCOMPLETE vs INVALID respectively | PASS (local) |
+
+### Newly UNKNOWN from M5
+
+| ID | Question | Settles it |
+|---|---|---|
+| U34 | Does a live `repoSettingsMenuPage` resolver invocation carry `workspaceId` and `extension.repository.uuid`? The documented shape is implemented (plus the legacy `workspace.uuid`/`repository.uuid` fallback); no live context has been observed | A deployed log of the raw context keys on one invocation |
+| U35 | Does `GET /2.0/user/workspaces/{ws}/permissions/repositories` return the caller's effective permission — including implicit workspace-admin rights — and honour a `repository.uuid` filter under `read:repository:bitbucket`? | One deployed save as an admin and one as a read-only collaborator; capture the response bodies |
+| U36 | Does the page render correctly under the real UI Kit reconciler? It cannot run under `node --test` (bridge + reconciler) | First `forge deploy` to a dev environment |
+| U37 | Does `validateChangeContract` run twice (once in `readContract`, once in `readinessOf`) cost enough latency to matter on the settings page? | Deployed timing; it is pure and local, so the cost is CPU only |
