@@ -61,13 +61,15 @@ invocation context (never the payload), then calls Bitbucket's effective-reposit
 with the caller's own credentials:
 
 ```
-GET /2.0/user/workspaces/{workspace}/permissions/repositories?q=repository.uuid="..."
+GET /2.0/user/workspaces/{workspace}/permissions/repositories?pagelen=100&page=N
 ```
 
-Only `permission: "admin"` proceeds. Read and write collaborators are denied; 401/403/404 are denied
-without being distinguished; a thrown request, 5xx, 429 or unreadable body is reported as
-`AUTHORIZATION_DENIED` with an `unverifiable` stage so an outage is not described as a permission
-problem. The check is server-side on every save; the disabled-button state is presentation only.
+The listing is read page by page (capped at 20) until the exact repository UUID appears, so a grant
+after page 1 is not mistaken for absence. Only `permission: "admin"` proceeds. Read and write
+collaborators are denied; 401/403/404 are denied without being distinguished; a thrown request, 5xx,
+429 or unreadable body is reported as `AUTHORIZATION_DENIED` with an `unverifiable` stage so an outage
+is not described as a permission problem. The check is server-side on every save; the disabled-button
+state is presentation only.
 
 ## Readiness is not derived from the presence of two ids
 

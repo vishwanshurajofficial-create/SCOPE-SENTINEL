@@ -31,7 +31,7 @@ unproven approval blocks. What is *unverified* is the live integration: no Forge
 Bitbucket/Jira/Confluence call has been exercised against a real installation. See
 `docs/verification-deployment.md` for the exact blockers.
 
-Verification: 346 tests pass; `tsc --noEmit` clean; manifest valid against `@forge/manifest`.
+Verification: 355 tests pass; `tsc --noEmit` clean; manifest valid against `@forge/manifest`.
 
 ## How it decides
 
@@ -136,10 +136,10 @@ node scripts/bench-pipeline.mjs 20
   is below the CLI floor. Writing a mapping is therefore still unexercised end to end.
 - **Repository administration is checked through Bitbucket's effective-permission API, not proven
   live.** `forgeAuthorizer` calls
-  `/2.0/user/workspaces/{workspace}/permissions/repositories` as the caller and accepts only
-  `permission: "admin"`; anything else, or an unreadable answer, refuses the write. The endpoint and
-  its `read:repository:bitbucket` scope are documented, but whether it reports implicit workspace-admin
-  rights, and whether the `repository.uuid` filter is honoured, is unobserved (ledger U35).
+  `/2.0/user/workspaces/{workspace}/permissions/repositories` as the caller, walks every page, matches
+  the exact repository UUID, and accepts only `permission: "admin"`; anything else, or an unreadable
+  answer, refuses the write. The endpoint and its `read:repository:bitbucket` scope are documented, but
+  whether it reports a workspace administrator whose right is only implicit is unobserved (ledger U35).
 - **A large PR costs one request per changed file.** 200 files = 202 requests, and whether that fits
   one invocation is unmeasured. The adapter blocks on its own budget rather than risk a partial read.
 - **`typescript` is 23 MB.** If the Forge bundler cannot ship it, the analyser needs a remote backend.

@@ -157,9 +157,28 @@ test('a bare UUID is canonicalised, so the same repository cannot have two stora
   const bare = parseAdminContext({
     workspaceId: WORKSPACE.slice(1, -1),
     extension: { repository: { uuid: REPOSITORY } },
-    principal: { accountId: ACCOUNT },
+    accountId: ACCOUNT,
   });
   assert.deepEqual(bare, context);
+});
+
+test('principal.accountId is not the resolver contract and is not actor identity', () => {
+  // @forge/resolver adds the top-level accountId from the backend principal. A nested principal in
+  // the raw context is not that field; accepting it would be inventing a second identity source.
+  const parsed = parseAdminContext({
+    workspaceId: WORKSPACE,
+    extension: { repository: { uuid: REPOSITORY } },
+    principal: { accountId: ACCOUNT },
+  });
+  assert.equal(parsed?.accountId, undefined);
+});
+
+test('a merge-check-shaped context is not accepted as a resolver context', () => {
+  assert.equal(
+    parseAdminContext({ workspace: { uuid: WORKSPACE }, repository: { uuid: REPOSITORY }, accountId: ACCOUNT }),
+    null,
+  );
+  assert.equal(parseAdminContext({ workspaceId: WORKSPACE, repositoryUuid: REPOSITORY, accountId: ACCOUNT }), null);
 });
 
 // ---------------------------------------------------------------- read

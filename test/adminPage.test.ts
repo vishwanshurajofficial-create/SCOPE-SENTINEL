@@ -27,7 +27,7 @@ const unique = [...new Set(invoked)].sort();
 
 const WORKSPACE = '{11111111-1111-4111-8111-111111111111}';
 const REPOSITORY = '{22222222-2222-4222-8222-222222222222}';
-const context = { workspace: { uuid: WORKSPACE }, repository: { uuid: REPOSITORY }, accountId: 'acct' };
+const context = { workspaceId: WORKSPACE, extension: { repository: { uuid: REPOSITORY } }, accountId: 'acct' };
 
 function deps(): AdminDeps {
   return {

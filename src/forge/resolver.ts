@@ -42,13 +42,34 @@ export interface RepoPermission {
   ok: boolean;
   status: number;
   permission: string | null;
+  /** Whether Bitbucket returned an entry for this exact repository UUID. */
+  matched: boolean;
 }
+
+/** One page of a Bitbucket listing. The transport is injected so pagination is testable offline. */
+export interface PermissionPage {
+  ok: boolean;
+  status: number;
+  body?: unknown;
+}
+
+export type PermissionPageRequest = (
+  workspaceUuid: string,
+  repositoryUuid: string,
+  page: number,
+) => Promise<PermissionPage>;
 
 const BARE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Bitbucket paths take a UUID wrapped in braces; contexts are not consistent about the braces. */
 function wrapUuid(value: string): string {
   return BARE_UUID.test(value) ? `{${value}}` : value;
+}
+
+/** Strip braces and case so a UUID from a response compares equal to one from context. */
+function canonicalUuid(value: string): string | null {
+  const bare = value.replace(/^\{|\}$/g, '');
+  return BARE_UUID.test(bare) ? bare.toLowerCase() : null;
 }
 
 function object(value: unknown): Record<string, unknown> | null {
@@ -58,48 +79,94 @@ function object(value: unknown): Record<string, unknown> | null {
 }
 
 /**
+ * Bitbucket's page limit is 100. A cap keeps a malformed `next` chain from becoming an unbounded
+ * request loop; exceeding it is unverifiable, not a denial.
+ */
+const MAX_PERMISSION_PAGES = 20;
+
+const defaultPageRequest: PermissionPageRequest = async (workspaceUuid, _repositoryUuid, page) => {
+  const response = await asUser().requestBitbucket(
+    route`/2.0/user/workspaces/${wrapUuid(workspaceUuid)}/permissions/repositories?pagelen=100&page=${page}`,
+  );
+  if (!response.ok) return { ok: false, status: response.status };
+  return { ok: true, status: response.status, body: await response.json() };
+};
+
+/**
+ * Walk every page until this repository's entry is found or the listing ends. The `q` filter is not
+ * used: the endpoint documents filtering by `repository.name`, not UUID, and silently returning a
+ * different result set here would turn authorisation into a guess.
+ */
+async function lookupPermission(
+  requestPage: PermissionPageRequest,
+  workspaceUuid: string,
+  repositoryUuid: string,
+): Promise<RepoPermission> {
+  const target = canonicalUuid(repositoryUuid);
+  if (target === null) throw new Error('the repository UUID is not a UUID');
+  for (let page = 1; page <= MAX_PERMISSION_PAGES; page += 1) {
+    const response = await requestPage(workspaceUuid, repositoryUuid, page);
+    if (!response.ok) {
+      return { ok: false, status: response.status, permission: null, matched: false };
+    }
+    const body = object(response.body);
+    const values = body?.values;
+    if (!Array.isArray(values)) throw new Error('the repository permission response has no values array');
+    let malformed = false;
+    for (const value of values) {
+      const entry = object(value);
+      const found = canonicalUuid(String(object(entry?.repository)?.uuid ?? ''));
+      if (found === null) {
+        malformed = true;
+        continue;
+      }
+      if (found !== target) continue;
+      const permission = entry?.permission;
+      return {
+        ok: true,
+        status: response.status,
+        permission: typeof permission === 'string' ? permission : null,
+        matched: true,
+      };
+    }
+    // A row with no usable repository UUID means the response cannot be read, not that access was
+    // refused. Falling through to the next page could hide the target inside an unreadable row.
+    if (malformed) throw new Error('a repository permission entry has an unexpected shape');
+    const next = body?.next;
+    if (next === undefined || next === null) {
+      return { ok: true, status: response.status, permission: null, matched: false };
+    }
+    if (typeof next !== 'string') throw new Error('the repository permission next link is not a string');
+  }
+  throw new Error(`the repository permission listing exceeded ${MAX_PERMISSION_PAGES} pages`);
+}
+
+/**
  * Is this caller an administrator of this repository?
  *
  * The oracle is Bitbucket's own effective-permission endpoint, called with the caller's credentials
  * (`asUser()`) and the workspace + repository from the validated invocation context:
  *
- *   GET /2.0/user/workspaces/{workspace}/permissions/repositories
- *       ?q=repository.uuid="..."&pagelen=100
+ *   GET /2.0/user/workspaces/{workspace}/permissions/repositories?pagelen=100&page=N
  *
- * It returns the highest permission the caller has on each repository, including implicit workspace
- * privileges, and the app already holds its documented `read:repository:bitbucket` scope. Its
- * `permission` is therefore the authority check, not a repository read: a read-only collaborator can
- * read the repository but cannot be `admin`.
+ * It returns the caller's effective permission on repositories they have explicit access to, and the
+ * app already holds its documented `read:repository:bitbucket` scope. Its `permission` is the
+ * authority check, not a repository read: a read-only collaborator can read the repository but cannot
+ * be `admin`. The listing is walked to the end before an absent repository is treated as a denial.
  *
  * Every failure mode is closed. 401/403/404 and a non-admin permission are denials; a thrown request,
- * a 5xx, a rate limit or an unreadable body is *unverifiable* and is reported as such rather than
- * described to an administrator as a permission problem. The repository path is taken from context,
- * never the payload; `route` refuses interpolated values containing a path separator, and the query
- * value is encoded by `route` because it follows a `?`.
+ * a 5xx, a rate limit, a malformed entry or an unreadable body is *unverifiable* and is reported as
+ * such rather than described to an administrator as a permission problem. The workspace and
+ * repository are taken from context, never the payload; `route` refuses interpolated values
+ * containing a path separator.
  *
  * Documented at:
  * https://developer.atlassian.com/cloud/bitbucket/rest/api-group-workspaces/#api-user-workspaces-workspace-permissions-repositories-get
  */
 export const forgeAuthorizer: (deps?: {
-  requestPermission?: (workspaceUuid: string, repositoryUuid: string) => Promise<RepoPermission>;
+  requestPage?: PermissionPageRequest;
 }) => AdminDeps['authorize'] = (deps = {}) => {
-  const requestPermission =
-    deps.requestPermission ??
-    (async (workspaceUuid: string, repositoryUuid: string): Promise<RepoPermission> => {
-      const repository = wrapUuid(repositoryUuid);
-      const response = await asUser().requestBitbucket(
-        route`/2.0/user/workspaces/${wrapUuid(workspaceUuid)}/permissions/repositories?q=${`repository.uuid="${repository}"`}&pagelen=100`,
-      );
-      if (!response.ok) return { ok: false, status: response.status, permission: null };
-      const body = object(await response.json());
-      const values = body?.values;
-      if (!Array.isArray(values)) throw new Error('the repository permission response has no values array');
-      const match = values
-        .map(object)
-        .find((entry) => typeof object(entry?.repository)?.uuid === 'string' && wrapUuid(object(entry?.repository)!.uuid as string) === repository);
-      const permission = object(match)?.permission;
-      return { ok: true, status: response.status, permission: typeof permission === 'string' ? permission : null };
-    });
+  const requestPage = deps.requestPage ?? defaultPageRequest;
 
   return async (address, accountId): Promise<Authorization> => {
     if (accountId.length === 0) {
@@ -107,7 +174,7 @@ export const forgeAuthorizer: (deps?: {
     }
     let permission: RepoPermission;
     try {
-      permission = await requestPermission(address.workspaceUuid, address.repositoryUuid);
+      permission = await lookupPermission(requestPage, address.workspaceUuid, address.repositoryUuid);
     } catch (error) {
       // A thrown request is not a denial: the check could not be made. Reported separately so an
       // outage is not described to an administrator as a permission problem.
@@ -131,6 +198,22 @@ export const forgeAuthorizer: (deps?: {
         ok: false,
         reason: 'unverifiable',
         detail: `repository administration could not be verified (HTTP ${permission.status})`,
+      };
+    }
+    if (!permission.matched) {
+      // Truthful: Bitbucket did not report a grant. That is not the same claim as "you are definitely
+      // not an administrator", which the API cannot make for implicit or public-repository access.
+      return {
+        ok: false,
+        reason: 'denied',
+        detail: 'Bitbucket did not report an administrative permission for this repository, so it cannot be configured',
+      };
+    }
+    if (permission.permission === null) {
+      return {
+        ok: false,
+        reason: 'unverifiable',
+        detail: 'Bitbucket reported this repository without a permission value',
       };
     }
     if (permission.permission !== 'admin') {
