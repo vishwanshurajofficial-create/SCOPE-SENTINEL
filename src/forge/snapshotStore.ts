@@ -32,8 +32,8 @@ import {
   readChunk,
   readManifest,
   restore,
-  serializedBytes,
   summarise,
+  worstCaseBytes,
   type EvidenceManifest,
   type VerdictChunk,
 } from '../core/evidence/manifest.ts';
@@ -49,11 +49,29 @@ export interface SnapshotStore {
 export const VALUE_LIMIT_BYTES = 240 * 1024;
 
 /**
- * Per-chunk budget. 160 KiB leaves a third of the documented limit as headroom, because the limit is
- * on the platform's own serialisation, which we cannot see: `JSON.stringify` is the closest
- * available approximation, so the budget is set well under the limit rather than at it.
+ * Per-chunk budget, measured in **worst-case** bytes (`worstCaseBytes`), not in the bytes we send.
+ *
+ * 160 KiB leaves a third of the documented limit as headroom. The limit is documented on the raw
+ * stored value, and the platform may re-serialise what we hand it; a serialiser is allowed to escape
+ * a non-ASCII code unit as `\uXXXX` (6 bytes where UTF-8 used 3). Budgeting on that worst case means
+ * the headroom absorbs escaping as well as any other serialisation difference, instead of assuming
+ * the platform's writer matches `JSON.stringify`. For ASCII content the two measures are identical,
+ * so this costs nothing on ordinary source-derived findings. See U29.
  */
 export const CHUNK_BUDGET_BYTES = 160 * 1024;
+
+/** KVS bills storage and retrieval per 10 KiB request, rounded up; one call is at least one unit. */
+export const KVS_UNIT_BYTES = 10 * 1024;
+
+/**
+ * Quota units a single KVS call costs. Documented: "Request sizes are rounded up to the nearest
+ * 10KB… a request with a payload of 65KB will be rounded up to 70KB, resulting in a count of 7
+ * requests." So a 160 KiB chunk is **16 units, not one** — operation count and quota cost are
+ * different numbers, and a publication's cost is the sum over its values, not its call count.
+ */
+export function quotaUnits(bytes: number): number {
+  return Math.max(1, Math.ceil(bytes / KVS_UNIT_BYTES));
+}
 
 /** `snapshot.<sha256(cacheKey)>` — 73 chars, hex only, so it satisfies the documented key format. */
 export function storeKey(subject: RevisionIdentity): string {
@@ -70,8 +88,13 @@ export interface Publication {
   snapshot: EvidenceSnapshot | null;
   manifest: EvidenceManifest;
   chunks: number;
+  /** KVS calls issued. Distinct from `readUnits`/`writeUnits`, which are what the quota counts. */
   writes: number;
   reads: number;
+  /** Quota units, i.e. `ceil(bytes/10KiB)` summed per value. Always >= the call count. */
+  writeUnits: number;
+  readUnits: number;
+  /** Worst-case bytes of everything stored for this revision, the same measure the guards use. */
   bytes: number;
 }
 
@@ -80,9 +103,10 @@ export const forgeSnapshotStore: SnapshotStore = {
     return (await kvs.get(key)) ?? undefined;
   },
   async set(key: string, value: unknown): Promise<void> {
-    const bytes = serializedBytes(value);
+    // Worst case, so the guard cannot be defeated by how the platform escapes the text.
+    const bytes = worstCaseBytes(value);
     if (bytes > VALUE_LIMIT_BYTES) {
-      throw new Error(`evidence value is ${bytes} bytes, over the ${VALUE_LIMIT_BYTES}-byte storage limit`);
+      throw new Error(`evidence value is ${bytes} bytes worst case, over the ${VALUE_LIMIT_BYTES}-byte storage limit`);
     }
     await kvs.set(key, value);
   },
@@ -124,23 +148,29 @@ export async function publish(
 ): Promise<Publication> {
   const chunks = chunkVerdicts(snapshot.verdicts, CHUNK_BUDGET_BYTES);
   const manifest = summarise(snapshot, chunks);
-  const manifestBytes = serializedBytes(manifest);
+  // Worst case, matching the budget the chunks were split with: a manifest measured only as sent
+  // could pass here and still be refused by a store that escapes its non-ASCII content.
+  const manifestBytes = worstCaseBytes(manifest);
   if (manifestBytes > VALUE_LIMIT_BYTES) {
-    throw new Error(`evidence manifest is ${manifestBytes} bytes, over the ${VALUE_LIMIT_BYTES}-byte storage limit`);
+    throw new Error(`evidence manifest is ${manifestBytes} bytes worst case, over the ${VALUE_LIMIT_BYTES}-byte storage limit`);
   }
   // Refuse an over-limit chunk by name before writing anything, rather than letting the platform
   // throw opaquely mid-publication. A single verdict larger than the budget lands here.
   for (const chunk of chunks) {
-    const bytes = serializedBytes(chunk);
+    const bytes = worstCaseBytes(chunk);
     if (bytes > VALUE_LIMIT_BYTES) {
       const first = chunk.verdicts[0];
       throw new Error(
-        `evidence chunk ${chunk.seq} is ${bytes} bytes, over the ${VALUE_LIMIT_BYTES}-byte storage limit` +
+        `evidence chunk ${chunk.seq} is ${bytes} bytes worst case, over the ${VALUE_LIMIT_BYTES}-byte storage limit` +
           (chunk.verdicts.length === 1 && first ? ` (a single verdict: ${first.ruleId} ${first.path ?? '-'}:${first.line ?? 0})` : ''),
       );
     }
   }
 
+  // Quota is billed on the stored value, and `set` refuses on the worst case, so the units are
+  // computed from the same measure the guard uses. Billing the bytes we sent would under-report
+  // any value the platform escapes — the number in the log would not be what the quota charges.
+  const chunkBytes = chunks.map((chunk) => worstCaseBytes(chunk));
   for (const chunk of chunks) await store.set(chunkKey(chunkHash(chunk)), chunk);
 
   // Verify every chunk before the manifest exists. If any is missing or bad, no manifest is written
@@ -156,6 +186,10 @@ export async function publish(
   // One extra read proves the manifest itself persisted. A `set` that silently does nothing looks
   // identical to a successful one at the call site, so an absent row is absent evidence.
   const persisted = await store.get(key);
+  // Cost is per value, not per call: every chunk read back plus the manifest, billed at its own size.
+  // Writes and reads touch the same values once each, so their unit totals are equal by construction.
+  const writeUnits = chunkBytes.reduce((sum, bytes) => sum + quotaUnits(bytes), 0) + quotaUnits(manifestBytes);
+  const readUnits = writeUnits;
   if (persisted === undefined || persisted === null) {
     return {
       snapshot: null,
@@ -163,6 +197,8 @@ export async function publish(
       chunks: chunks.length,
       writes: chunks.length + 1,
       reads: chunks.length + 1,
+      writeUnits,
+      readUnits,
       bytes: manifestBytes,
     };
   }
@@ -181,7 +217,9 @@ export async function publish(
     chunks: chunks.length,
     writes: chunks.length + 1,
     reads: chunks.length + 1,
-    bytes: manifestBytes + chunks.reduce((sum, chunk) => sum + serializedBytes(chunk), 0),
+    writeUnits,
+    readUnits,
+    bytes: manifestBytes + chunkBytes.reduce((sum, bytes) => sum + bytes, 0),
   };
 }
 

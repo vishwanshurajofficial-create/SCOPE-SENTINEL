@@ -177,23 +177,34 @@ and short-circuits to a block; a `null` snapshot is `NO_SNAPSHOT`, which also bl
 
 ## 7. What is deliberately not built
 
-- **No live Jira or Confluence policy read.** `blockedPolicySource` returns `POLICY_UNAVAILABLE`, so
-  the production path is `BLOCKED` at the policy stage. Any test using a fixture policy source is a
-  test adapter, not a Jira integration.
-- **No approval enforcement.** `participants[].approved` is fetched and logged because it is free
-  (same PR call), but approval is *not* authorisation: it is a Bitbucket click, not a Jira transition
-  with a `transitionId`. M5 owns that distinction. `authorizedBy.transitionId` is required but is not
-  verified against anything.
+- **No *verified-live* Jira or Confluence policy read.** `forgePolicySource` performs real reads — the
+  governance mapping from this app's KVS, a Jira issue property, a Confluence page property and the
+  Jira changelog — and refuses on every failure. No read has been performed against a real
+  installation: the fixture tests drive the real code, but they are not a live integration test.
+- **Approval identity is enforced; it is not the Bitbucket click.** `participants[].approved` is
+  fetched and logged because it is free (same PR call), but it is never read as authorisation. The
+  policy approval and the contract's `authorizedBy` are checked against the Jira changelog
+  (`src/core/contract/provenance.ts`): the named transition must exist, have been performed by the
+  named account, have changed the issue status, and carry the claimed instant. A Bitbucket UUID as
+  the approver is refused explicitly. What is *not* built is a UI for granting approvals, or a page
+  for writing the repository mapping: `writeMapping` exists and is tested, but its Forge module needs a
+  bundled frontend this repository does not have.
 - **No `on-code-pushed`-specific fast path.** Same code path by design; a separate one would be a
   second thing to keep correct for no measured gain.
 
-## 8. Two accommodations forced by the platform
+## 8. Three accommodations forced by the platform
 
-**URL construction uses `routeFromAbsolute`, not `route`.** `route` rejects any interpolated
-parameter containing `/` or `..`, and both a repository path (`ws/repo`) and a SHA revspec
-(`aaa..bbb`) contain those — the template helper cannot express either URL. Path segments are
-validated and percent-encoded by hand instead, because a PR author controls the file paths that come
-back in the diffstat. `UUID_SHAPE` and the `..`-segment check are that guard.
+**Two different URL builders, for two different reasons.** `bitbucket.ts` (facts) uses
+`routeFromAbsolute`, not `route`: `route` rejects any interpolated parameter containing `/` or `..`,
+and both a repository path (`ws/repo`) and a SHA revspec (`aaa..bbb`) contain those, so the template
+helper cannot express either URL. Path segments are validated and percent-encoded by hand instead,
+because a PR author controls the file paths that come back in the diffstat. `UUID_SHAPE` and the
+`..`-segment check are that guard.
+
+`policySource.ts` is the opposite, deliberately: every value it interpolates is a single path segment
+(`issueKey`, `pageId`) that it validates first — `ISSUE_KEY` / `PAGE_ID` in `configRegistry.ts` — so
+`route` is usable, and its refusal of `.`/`..` is the guard rather than a manual check. That was a
+real defect fixed in M4 (C29): `encodeURIComponent('..')` is `'..'`, which `new URL()` then collapses.
 
 **The storage key is a hash, not the cache identity.** The core's cache identity is
 `workspace|repo#id@sha`, and `|` and `#` are not in the documented KVS key charset (V27). `storeKey`

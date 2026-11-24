@@ -17,6 +17,7 @@ import {
   forgeSnapshotStore,
   load,
   publish,
+  quotaUnits,
   storeKey,
   type SnapshotStore,
 } from '../src/forge/snapshotStore.ts';
@@ -30,6 +31,7 @@ import {
   serializedBytes,
   summarise,
   verdictStats,
+  worstCaseBytes,
   type VerdictChunk,
 } from '../src/core/evidence/manifest.ts';
 import { buildSnapshot, type EvidenceSnapshot } from '../src/core/evidence/snapshot.ts';
@@ -137,6 +139,108 @@ test('a value over the documented limit is refused before the platform is called
   await assert.rejects(
     forgeSnapshotStore.set(storeKey(subject), { padding: 'x'.repeat(VALUE_LIMIT_BYTES + 1) }),
     /over the \d+-byte storage limit/,
+  );
+});
+
+// ---------------------------------------------------------------- U29: the serialisation assumption
+
+/**
+ * The budget is expressed in `worstCaseBytes`, which assumes a conforming second serialiser may
+ * escape every non-ASCII unit as `\uXXXX` (6 bytes) and every backslash as `\\` (2). These are the
+ * actual measurements for each content class that can appear in a source-derived detail, so the
+ * ratio is recorded rather than assumed. The test is the arithmetic proof: 160 KiB worst case can
+ * never become 240 KiB under any escaping choice JSON permits.
+ */
+test('U29: worstCaseBytes bounds every escaping a conforming serialiser may apply', () => {
+  const samples: Record<string, string> = {
+    ascii: 'x'.repeat(100),
+    'cjk (3-byte UTF-8)': '違'.repeat(100),
+    'emoji (4-byte UTF-8, surrogate pair)': '😀'.repeat(100),
+    backslash: '\\'.repeat(100),
+    'control characters': '\t\n\u0001'.repeat(34),
+    quote: '"'.repeat(100),
+    'lone surrogate': '\ud800'.repeat(100),
+  };
+  for (const [name, detail] of Object.entries(samples)) {
+    const value = { version: '1.0.0', seq: 0, verdicts: [verdict({ detail })] };
+    assert.ok(
+      worstCaseBytes(value) >= serializedBytes(value),
+      `${name}: the worst case must never be below the bytes actually sent`,
+    );
+    // The bound itself: a `\uXXXX` escape costs 6 ASCII bytes per UTF-16 code unit. A lone
+    // non-ASCII BMP char is 1 unit (2-3 UTF-8 bytes) so escaping costs 2-3x; an astral char is a
+    // surrogate *pair* — 2 units, 12 escaped bytes against 4 UTF-8 bytes — so the real ceiling is
+    // 3x, not 2x. Measured, not assumed; a 2x claim would be wrong for emoji.
+    assert.ok(worstCaseBytes(value) <= serializedBytes(value) * 3, `${name}: escaping charged over 3x`);
+  }
+
+  // The proof at the real budget: the worst case of a full-budget chunk is far under the limit.
+  assert.ok(CHUNK_BUDGET_BYTES < VALUE_LIMIT_BYTES, 'the budget must leave headroom');
+  assert.ok(VALUE_LIMIT_BYTES - CHUNK_BUDGET_BYTES >= CHUNK_BUDGET_BYTES / 2, 'headroom is at least half a budget');
+
+  // And the budget is actually enforced in worst-case bytes, not in bytes sent: a chunk of the
+  // most escaper-hostile content is still under budget as stored.
+  const hostile = verdictsFor(4, { violating: 4, detail: '😀違\\\n'.repeat(200) });
+  for (const chunk of chunkVerdicts(hostile, CHUNK_BUDGET_BYTES)) {
+    assert.ok(worstCaseBytes(chunk) <= CHUNK_BUDGET_BYTES, `chunk ${chunk.seq} exceeds the worst-case budget`);
+    assert.ok(worstCaseBytes(chunk) <= VALUE_LIMIT_BYTES, `chunk ${chunk.seq} exceeds the storage limit`);
+  }
+});
+
+// ---------------------------------------------------------------- KVS quota: operations vs units
+
+/**
+ * The brief's warning, made checkable: 48 read *operations* is not 48 quota *units*. A KVS request
+ * is billed at `ceil(bytes / 10 KiB)` per value, minimum one. This walks one publication and the
+ * load after it, counting both numbers per chunk, and asserts they differ.
+ */
+test('quota: read operations and read units are different numbers, per chunk', async () => {
+  const store = memoryStore();
+  const snapshot = snapshotOf(verdictsFor(500, { violating: 500, imports: 20 }));
+  const publication = await publish(store, subject, snapshot);
+  assert.ok(publication.chunks > 1, 'the fixture must need several chunks');
+
+  // Per chunk: what was stored (worst case) and what that costs.
+  const chunkRows = [...store.rows.entries()].filter(([key]) => key.startsWith('chunk.'));
+  const table = chunkRows.map(([key, value]) => ({
+    key: key.slice(0, 14),
+    bytes: worstCaseBytes(value),
+    units: quotaUnits(worstCaseBytes(value)),
+  }));
+  const manifestRow = store.rows.get(storeKey(subject));
+  table.push({ key: 'manifest', bytes: worstCaseBytes(manifestRow), units: quotaUnits(worstCaseBytes(manifestRow)) });
+
+  // Every chunk is billed at its own size, so a 160 KiB chunk is 16 units, not one.
+  for (const row of table) assert.equal(row.units, Math.max(1, Math.ceil(row.bytes / 10_240)), `${row.key} units`);
+  const expectedUnits = table.reduce((sum, row) => sum + row.units, 0);
+  assert.equal(publication.writeUnits, expectedUnits, 'publish write units are the sum over values');
+
+  // publish: one write and one read per value (chunks written then verified, manifest written then read).
+  assert.equal(publication.writes, publication.chunks + 1);
+  assert.equal(publication.reads, publication.chunks + 1);
+  // A separate load re-reads the same values, so its operation and unit counts match publish's.
+  assert.equal(publication.readUnits, expectedUnits);
+
+  const loadReads = table.length;
+  assert.equal(loadReads, publication.chunks + 1, 'a load is one read per value');
+  assert.ok(loadReads < expectedUnits, `${loadReads} read operations must cost more units (${expectedUnits})`);
+
+  // The 48-vs-48 confusion, explicitly. A publication plus a load issues 2 * (chunks + 1) read
+  // operations. Small revision: more operations than units (each value is 1 unit). Large revision:
+  // far more units than operations (each value is many units). Neither number is the other.
+  const small = memoryStore();
+  const smallPub = await publish(small, subject, snapshotOf(verdictsFor(30, { violating: 5 })));
+  await load(small, subject);
+  const smallOps = (smallPub.chunks + 1) * 2;
+  const largeOps = (publication.chunks + 1) * 2;
+  assert.ok(smallOps > smallPub.readUnits, `${smallOps} ops over a small revision cost only ${smallPub.readUnits} units`);
+  assert.ok(largeOps < publication.readUnits, `${largeOps} ops over a large revision cost ${publication.readUnits} units`);
+  console.log(
+    [
+      ...table.map((row) => `${row.key} ${row.bytes} B -> ${row.units} units`),
+      `small: ${smallOps} ops / ${smallPub.readUnits} units`,
+      `large: ${largeOps} ops / ${publication.readUnits} units`,
+    ].join('\n'),
   );
 });
 

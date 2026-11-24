@@ -81,6 +81,27 @@ export function serializedBytes(value: unknown): number {
   return utf8Bytes(JSON.stringify(value));
 }
 
+/**
+ * Upper bound on the bytes a *different* conforming serialiser could produce for the same value.
+ *
+ * `serializedBytes` measures what we send. The storage limit is documented on the raw value, but the
+ * platform may re-serialise, and JSON permits escaping a non-ASCII code unit as `\uXXXX` (6 bytes)
+ * and a backslash as `\\` (2 bytes). This counts the worst case of that second pass over the text
+ * `JSON.stringify` already produced, so a budget expressed in these bytes cannot be exceeded by any
+ * escaping choice the platform is allowed to make. It equals `serializedBytes` for pure ASCII.
+ */
+export function worstCaseBytes(value: unknown): number {
+  const text = JSON.stringify(value);
+  let bytes = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const unit = text.charCodeAt(i);
+    if (unit === 0x5c) bytes += 2;
+    else if (unit > 0x7e) bytes += 6;
+    else bytes += 1;
+  }
+  return bytes;
+}
+
 export function chunkHash(chunk: VerdictChunk): string {
   return sha256(canonicalJson(chunk));
 }
@@ -90,7 +111,14 @@ export function evidenceRoot(chunkHashes: readonly string[]): string {
 }
 
 /**
- * Split verdicts into ordered chunks, each at most `maxBytes` serialised.
+ * Split verdicts into ordered chunks, each at most `maxBytes` **worst-case** bytes.
+ *
+ * The budget is measured with `worstCaseBytes`, not `serializedBytes`, because the documented 240 KiB
+ * limit is on the raw stored value and the platform may re-serialise it. A conforming serialiser is
+ * allowed to escape a non-ASCII code unit as `\uXXXX` (6 bytes where UTF-8 used 3) and a backslash as
+ * `\\`. Budgeting on the escaped worst case means no escaping choice the platform can make puts a
+ * chunk over the limit — the alternative is a 160 KiB budget that a string of emoji turns into 480 KiB
+ * after re-serialisation. ASCII-only content is unaffected: the two measures are identical.
  *
  * Deterministic: the same verdicts and budget always give the same chunks, so two invocations for
  * one revision write the same keys. A single verdict larger than the budget becomes a chunk of its
@@ -98,16 +126,16 @@ export function evidenceRoot(chunkHashes: readonly string[]): string {
  *
  * The running size is accumulated rather than re-serialising the candidate chunk per verdict: that
  * was quadratic and took seconds on a 20 000-verdict fixture. The empty-chunk overhead plus each
- * verdict's own serialisation plus one comma is exactly what `JSON.stringify` would produce.
+ * verdict's own worst-case size plus one comma is exactly what an escaped serialisation would produce.
  */
 export function chunkVerdicts(verdicts: readonly Verdict[], maxBytes: number): VerdictChunk[] {
   const chunks: VerdictChunk[] = [];
-  const emptyBytes = (seq: number) => serializedBytes({ version: CHUNK_VERSION, seq, verdicts: [] });
+  const emptyBytes = (seq: number) => worstCaseBytes({ version: CHUNK_VERSION, seq, verdicts: [] });
   let current: Verdict[] = [];
   let bytes = emptyBytes(0);
 
   for (const verdict of verdicts) {
-    const cost = serializedBytes(verdict) + 1; // the comma that joins array elements
+    const cost = worstCaseBytes(verdict) + 1; // the comma that joins array elements
     if (current.length > 0 && bytes + cost > maxBytes) {
       chunks.push({ version: CHUNK_VERSION, seq: chunks.length, verdicts: current });
       current = [verdict];

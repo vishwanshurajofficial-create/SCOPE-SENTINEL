@@ -88,7 +88,7 @@ test('expiresAt must be a real ISO 8601 timestamp, not any Date.parse-able strin
     requiredApprovers: ['a'],
     expiresAt: '2026-12-31T00:00:00Z',
     state: 'ACTIVE',
-    authorizedBy: { accountId: 'a', at: '2026-11-01T00:00:00Z', transitionId: 't' },
+    authorizedBy: { accountId: 'a', at: '2026-11-01T00:00:00Z', transitionId: 't', status: 'Approved' },
   };
   assert.doesNotThrow(() => validateChangeContract(base));
   // '2026/12/31' parses locally, 'next tuesday' may parse depending on runtime. Neither is ISO.
@@ -107,7 +107,7 @@ test('a date-only expiry is rejected because it would be read as UTC, not local 
     requiredApprovers: ['a'],
     expiresAt: '2026-12-31T00:00:00Z',
     state: 'ACTIVE',
-    authorizedBy: { accountId: 'a', at: '2026-11-01T00:00:00Z', transitionId: 't' },
+    authorizedBy: { accountId: 'a', at: '2026-11-01T00:00:00Z', transitionId: 't', status: 'Approved' },
   };
   // ES spec: '2026-12-31' is UTC midnight but '2026-12-31T00:00:00' is LOCAL midnight. A contract
   // could expire hours earlier or later than its author intended. Require an explicit offset.

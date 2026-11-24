@@ -30,11 +30,21 @@ export interface JiraChangeContract {
   /** ISO 8601. Mandatory: no expiry means an unbounded authorization. */
   expiresAt: string;
   state: ContractState;
-  authorizedBy: { accountId: string; at: string; transitionId: string };
+  /**
+   * `status` is the target state the authorising transition moved the issue to. Without it an
+   * approval is unverifiable: a transition into *any* status — including a rejection — would satisfy
+   * "a status change by the right account".
+   */
+  authorizedBy: { accountId: string; at: string; transitionId: string; status: string };
 }
 
-/** Strict ISO 8601 with an explicit zone. `Date.parse` alone accepts '2026/12/31' and 'next tuesday'. */
-const ISO_8601 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+/**
+ * Strict ISO 8601 with an explicit zone. `Date.parse` alone accepts '2026/12/31' and 'next tuesday'.
+ * Both offset forms are accepted because Jira's changelog `created` and `author` timestamps use
+ * `+0000` (no colon), and a contract's `authorizedBy.at` is meant to be that same instant. Refusing
+ * `+0000` would reject every contract written against a real transition.
+ */
+const ISO_8601 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})$/;
 
 /**
  * An expiry without a zone is ambiguous: ES parses `2026-12-31` as UTC but
@@ -112,6 +122,11 @@ export function validateChangeContract(input: unknown): JiraChangeContract {
     throw new Error(`${where}: authorizedBy.at must be an ISO 8601 timestamp`);
   }
   const authorizedAt = requireIsoInstant(authorizedBy.at, `${where}: authorizedBy.at`);
+  if (typeof authorizedBy.status !== 'string' || authorizedBy.status.length === 0) {
+    throw new Error(
+      `${where}: authorizedBy.status is required — the status the authorising transition moved the issue to`,
+    );
+  }
 
   return {
     issueKey: c.issueKey,
@@ -130,6 +145,7 @@ export function validateChangeContract(input: unknown): JiraChangeContract {
       accountId: authorizedBy.accountId,
       at: authorizedAt,
       transitionId: authorizedBy.transitionId,
+      status: authorizedBy.status,
     },
   };
 }

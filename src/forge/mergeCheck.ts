@@ -21,7 +21,7 @@
 import { fetchFacts, type CheckAddress, type Facts } from './bitbucket.ts';
 import { validateCheckEvent } from './payload.ts';
 import {
-  blockedPolicySource,
+  forgePolicySource,
   type PolicyRead,
   type PolicySource,
 } from './policySource.ts';
@@ -57,7 +57,7 @@ export interface Deps {
 
 export const defaultDeps: Deps = {
   facts: fetchFacts,
-  policies: blockedPolicySource,
+  policies: forgePolicySource,
   store: forgeSnapshotStore,
   now: () => new Date(),
 };
@@ -134,7 +134,10 @@ export async function check(raw: unknown, deps: Deps = defaultDeps): Promise<Che
   const subject = { pr, sourceSha: facts.pr.sourceSha };
 
   const policyStart = Date.now();
-  const read = await deps.policies.load({ workspace: pr.workspace, repoFullName: facts.pr.repoFullName });
+  const read = await deps.policies.load({
+    workspaceUuid: checkEvent.workspaceUuid,
+    repositoryUuid: checkEvent.repositoryUuid,
+  });
   const policyMs = Date.now() - policyStart;
 
   const compiled = read.error === undefined ? compileAll(read) : null;
@@ -143,11 +146,14 @@ export async function check(raw: unknown, deps: Deps = defaultDeps): Promise<Che
   const policies = compiled !== null && 'policies' in compiled ? compiled.policies : [];
 
   let contract: JiraChangeContract | null = null;
-  let blocker: string | null = null;
+  // The source's blocker wins when it has one: it carries provenance the contract's own fields
+  // cannot (was that transition performed by that account, and did it change the status?). It is
+  // also set when the contract could not be read at all, which is why it starts here and not inside.
+  let blocker: string | null = read.contractBlocker;
   if (read.contract !== null) {
     try {
       contract = validateChangeContract(read.contract);
-      blocker = contractBlocker(contract, deps.now());
+      blocker ??= contractBlocker(contract, deps.now());
     } catch (error) {
       // An unvalidatable contract authorises nothing, and says so rather than throwing.
       blocker = `change contract is unusable: ${error instanceof Error ? error.message : 'unknown'}`;
@@ -245,11 +251,14 @@ export async function check(raw: unknown, deps: Deps = defaultDeps): Promise<Che
       findings: findings.summary,
       // Evidence volume and per-rule counts, not evidence content: enough to see that a large PR
       // was chunked and what blocked, without copying source or verdict payloads into logs.
+      // `reads`/`writes` are KVS calls; the `*Units` figures are what the quota bills, per 10 KiB.
       evidence: {
         chunks: publication?.chunks ?? 0,
         bytes: publication?.bytes ?? 0,
         writes: publication?.writes ?? 0,
         reads: publication?.reads ?? 0,
+        writeUnits: publication?.writeUnits ?? 0,
+        readUnits: publication?.readUnits ?? 0,
         rules: verdictStats(snapshot.verdicts).ruleCounts,
       },
       ms: {

@@ -63,7 +63,7 @@ const baseContract: JiraChangeContract = {
   requiredApprovers: ['acct-1'],
   expiresAt: '2026-12-31T00:00:00Z',
   state: 'ACTIVE',
-  authorizedBy: { accountId: 'acct-1', at: '2026-11-01T00:00:00Z', transitionId: 't-9' },
+  authorizedBy: { accountId: 'acct-1', at: '2026-11-01T00:00:00Z', transitionId: 't-9', status: 'Approved' },
 };
 const now = new Date('2026-11-19T00:00:00Z');
 
@@ -161,6 +161,7 @@ test('every rejection in the contract trust boundary is exercised', () => {
     [{ ...baseContract, authorizedBy: null }, /authorizedBy is required/],
     [{ ...baseContract, authorizedBy: { accountId: '', transitionId: 't', at: 'x' } }, /accountId is required/],
     [{ ...baseContract, authorizedBy: { accountId: 'a', transitionId: 't', at: 'nope' } }, /ISO 8601/],
+    [{ ...baseContract, authorizedBy: { accountId: 'a', transitionId: 't', at: '2026-11-01T00:00:00Z' } }, /status is required/],
     [{ ...baseContract, expiresAt: 42 }, /ISO 8601/],
   ] as const;
   for (const [input, expected] of bad) {

@@ -34,7 +34,7 @@ const contract = (overrides: Partial<JiraChangeContract> = {}): JiraChangeContra
   requiredApprovers: ['a'],
   expiresAt: '2027-01-01T00:00:00Z',
   state: 'ACTIVE',
-  authorizedBy: { accountId: 'a', at: '2026-11-01T00:00:00Z', transitionId: 't' },
+  authorizedBy: { accountId: 'a', at: '2026-11-01T00:00:00Z', transitionId: 't', status: 'Approved' },
   ...overrides,
 });
 

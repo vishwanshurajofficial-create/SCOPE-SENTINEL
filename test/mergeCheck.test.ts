@@ -59,9 +59,10 @@ test('handler survives null and array payloads', async () => {
   }
 });
 
-test('the production policy source blocks, because authoritative contract retrieval does not exist', async () => {
-  // The shipped adapter must not be able to allow anything. If this ever returns success, an
-  // unimplemented integration has become a silent pass.
+test('the production path blocks outside Forge, where no live read can succeed', async () => {
+  // The shipped adapter reads real Atlassian records, but `@forge/api` has no runtime here, so every
+  // read throws and the check must turn that into a block rather than an exception or a pass. If
+  // this ever returns success outside Forge, a failed read has become a silent allow.
   const result = await check(valid);
   assert.equal(result.success, false);
   assert.equal(result.findings, null);

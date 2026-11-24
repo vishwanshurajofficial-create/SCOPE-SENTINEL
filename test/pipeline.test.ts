@@ -10,12 +10,13 @@ import assert from 'node:assert/strict';
 import { check, handler, type Deps } from '../src/forge/mergeCheck.ts';
 import { load, storeKey } from '../src/forge/snapshotStore.ts';
 import type { Facts } from '../src/forge/bitbucket.ts';
-import type { PolicyRead, PolicySource } from '../src/forge/policySource.ts';
+import { readPolicy, type PolicyRead, type PolicySource, type PolicyTransport } from '../src/forge/policySource.ts';
 import type { SnapshotStore } from '../src/forge/snapshotStore.ts';
 import { COMPILER_VERSION, compile, type ContractRecord } from '../src/core/policy/compile.ts';
 import { ANALYZER_VERSION, type EvidenceSnapshot } from '../src/core/evidence/snapshot.ts';
 import { decideMerge } from '../src/core/decide.ts';
 import type { JiraChangeContract } from '../src/core/contract/changeContract.ts';
+import { mappingKey, type ConfigStore } from '../src/forge/configRegistry.ts';
 
 const WORKSPACE = '{cc8e193d-7603-4dfd-8771-fcc8960aa0fb}';
 const REPOSITORY = '{15a31549-1cff-45dc-9d0d-310114c5038b}';
@@ -72,7 +73,7 @@ const contract = (overrides: Partial<JiraChangeContract> = {}): JiraChangeContra
   requiredApprovers: ['acct-1'],
   expiresAt: '2027-01-01T00:00:00Z',
   state: 'ACTIVE',
-  authorizedBy: { accountId: 'acct-1', at: '2026-11-01T00:00:00Z', transitionId: 't-1' },
+  authorizedBy: { accountId: 'acct-1', at: '2026-11-01T00:00:00Z', transitionId: 't-1', status: 'Approved' },
   ...overrides,
 });
 
@@ -480,4 +481,209 @@ test('a PASS is never produced by any failure state', async () => {
     const result = await run(failure);
     assert.equal(result.success, false, `must block: ${JSON.stringify(Object.keys(failure))}`);
   }
+});
+
+// ---------------------------------------------------------------- the wired chain
+//
+// Everything above injects a stub policy source. These run the *real* forgePolicySource over an
+// injected transport, with the real publish/load. Only the network and the clock are fixtures, so
+// what is exercised is the production chain: facts -> policy read -> compile -> analyse -> verdicts
+// -> decide -> persist -> read back -> respond. Still FIXTURES: no Atlassian is contacted, and this
+// is not evidence the live read works. See docs/verification-deployment.md.
+
+const GOVERNANCE_APPROVER = '5b10ac8d82e05b22cc7d4ef5';
+const GOVERNANCE_AT = '2026-11-01T09:15:00.000+0000';
+
+function governanceTransport(rules: unknown[], approvedStatus = 'Approved'): PolicyTransport & { calls: string[] } {
+  const bodies: Record<string, unknown> = {
+    '/changelog': {
+      // The changelog records the entry id, the author, the instant and the target status — never the
+      // workflow transition id. `31` is a claim the changelog can only support by its effect.
+      values: [
+        {
+          id: '10101',
+          author: { accountId: GOVERNANCE_APPROVER },
+          created: GOVERNANCE_AT,
+          items: [{ field: 'status', toString: approvedStatus }],
+        },
+      ],
+      isLast: true,
+    },
+    '/properties/scope-sentinel-contract': {
+      value: {
+        issueKey: 'GOV-7',
+        version: 3,
+        authorizedPaths: ['src/**'],
+        protectedPaths: [],
+        approvedCategories: ['feature'],
+        requiredApprovers: [GOVERNANCE_APPROVER],
+        expiresAt: '2027-01-01T00:00:00.000+0000',
+        state: 'ACTIVE',
+        authorizedBy: { accountId: GOVERNANCE_APPROVER, at: GOVERNANCE_AT, transitionId: '31', status: approvedStatus },
+        policy: { pageId: '524291' },
+      },
+    },
+    '/pages/524291/properties': {
+      results: [
+        {
+          key: 'scope-sentinel-rules',
+          version: { number: 9 },
+          value: {
+            rules,
+            approval: { approvedBy: GOVERNANCE_APPROVER, transitionId: '31', approvedAt: GOVERNANCE_AT },
+            approvedStatus,
+          },
+        },
+      ],
+      _links: {},
+    },
+  };
+  const calls: string[] = [];
+  const respond = async (target: { value: string }) => {
+    calls.push(target.value);
+    const body = Object.entries(bodies).find(([suffix]) => target.value.includes(suffix))?.[1];
+    return {
+      ok: body !== undefined,
+      status: body === undefined ? 404 : 200,
+      statusText: '',
+      headers: new Headers(),
+      json: async () => body,
+      text: async () => JSON.stringify(body),
+      arrayBuffer: async () => new ArrayBuffer(0),
+    };
+  };
+  const t: PolicyTransport = { jira: respond, confluence: respond };
+  return Object.assign(t, { calls });
+}
+
+const GOVERNANCE_ADDRESS = { workspaceUuid: WORKSPACE, repositoryUuid: REPOSITORY };
+
+/** A registry holding this repository's mapping, which is how production resolves it too. */
+const governanceRegistry = (): ConfigStore => {
+  const values = new Map<string, unknown>();
+  values.set(mappingKey({ workspaceUuid: WORKSPACE, repositoryUuid: REPOSITORY }), { issueKey: 'GOV-7', pageId: '524291' });
+  return { get: async (key) => values.get(key), set: async (key, value) => void values.set(key, value) };
+};
+
+/** The real source, wired to a fixture transport and registry, behind the `PolicySource` interface. */
+const wiredPolicies = (rules: unknown[], transport = governanceTransport(rules)): PolicySource & { calls: string[] } => ({
+  calls: transport.calls,
+  load: (address) => readPolicy(address, transport, governanceRegistry()),
+});
+
+const compliantFacts = async () =>
+  facts({ files: [{ path: 'src/app.ts', text: "import x from 'react';\n" }] });
+
+test('wired: a compliant PR with a proven policy and contract reaches PASS through storage', async () => {
+  const store = memoryStore();
+  const result = await check(payload(), deps({ store, policies: wiredPolicies([rule()]), facts: compliantFacts }));
+  assert.equal(result.reason, 'PASS');
+  assert.equal(result.success, true);
+  // The chain persisted a real manifest and the stored evidence verifies on a separate load.
+  assert.equal(manifestRows(store).length, 1);
+  const loaded = await load(store, identity(SOURCE));
+  assert.equal(loaded?.snapshot.snapshotId, result.snapshotId);
+  assert.equal(loaded?.snapshot.decision, 'PASS');
+});
+
+test('wired: a governance violation blocks and is persisted as the failing evidence', async () => {
+  const store = memoryStore();
+  const result = await check(
+    payload(),
+    deps({
+      store,
+      policies: wiredPolicies([rule({ module: 'react' })]),
+      facts: async () => facts({ files: [{ path: 'src/app.ts', text: "import x from 'react';\n" }] }),
+    }),
+  );
+  assert.equal(result.success, false);
+  assert.equal(result.reason, 'NOT_PASS');
+  assert.match(result.message, /blocking policy violations/);
+});
+
+test('wired: a missing governance page blocks instead of passing', async () => {
+  // Deleting the page property leaves the pointer resolvable but the rules unreadable.
+  const t = governanceTransport([rule()]);
+  const policies: PolicySource = {
+    load: () =>
+      readPolicy(
+        GOVERNANCE_ADDRESS,
+        { ...t, confluence: async () => ({ ok: false, status: 404 } as never) },
+        governanceRegistry(),
+      ),
+  };
+  const result = await check(payload(), deps({ policies, facts: compliantFacts }));
+  assert.equal(result.success, false);
+  assert.equal(result.findings, null, 'the run never reached analysis');
+  assert.match(result.message, /could not be read/);
+});
+
+test('wired: an unproven approval blocks before any analysis', async () => {
+  // The page approval names a transition the changelog does not contain.
+  const t = governanceTransport([rule()]);
+  const policies: PolicySource = {
+    load: () =>
+      readPolicy(
+        GOVERNANCE_ADDRESS,
+        { ...t, jira: async () => ({ ok: true, status: 200, json: async () => ({ values: [], isLast: true }) } as never) },
+        governanceRegistry(),
+      ),
+  };
+  const result = await check(payload(), deps({ policies, facts: compliantFacts }));
+  assert.equal(result.success, false);
+  // Unproven approval is reported as a policy error, not as an empty policy set. Both block.
+  assert.match(result.message, /could not be read/);
+  assert.equal(result.findings, null, 'the run never reached analysis');
+});
+
+test('wired: a Bitbucket participant UUID in the approval never becomes a pass', async () => {
+  const uuid = '{8f3d2a7e-1b4c-4d5e-9f60-7a8b9c0d1e2f}';
+  const t = governanceTransport([rule()]);
+  const policies: PolicySource = {
+    load: () =>
+      readPolicy(
+        GOVERNANCE_ADDRESS,
+        {
+          ...t,
+          // The page claims a Bitbucket uuid; the changelog (impossibly) echoes it back.
+          jira: async (target: { value: string }) => ({
+            ok: true,
+            status: 200,
+            json: async () =>
+              target.value.includes('/changelog')
+                ? {
+                    values: [
+                      { id: '10101', author: { accountId: uuid }, created: GOVERNANCE_AT, items: [{ field: 'status', toString: 'Approved' }] },
+                    ],
+                    isLast: true,
+                  }
+                : { value: {} },
+          } as never),
+          confluence: async () => ({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              results: [
+                {
+                  key: 'scope-sentinel-rules',
+                  version: { number: 9 },
+                  value: {
+                    rules: [rule()],
+                    approval: { approvedBy: uuid, transitionId: '31', approvedAt: GOVERNANCE_AT },
+                    approvedStatus: 'Approved',
+                  },
+                },
+              ],
+              _links: {},
+            }),
+          } as never),
+        },
+        governanceRegistry(),
+      ),
+  };
+  const result = await check(payload(), deps({ policies, facts: compliantFacts }));
+  assert.equal(result.success, false);
+  // Unproven approval is reported as a policy error, not as an empty policy set. Both block.
+  assert.match(result.message, /could not be read/);
+  assert.equal(result.findings, null, 'the run never reached analysis');
 });
