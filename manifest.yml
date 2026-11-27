@@ -3,7 +3,8 @@ modules:
     - key: scope-sentinel-governance-check
       function: scope-sentinel-check
       name: SCOPE-SENTINEL governance check
-      description: Blocks merges until architecture policy and change-scope evidence exist for this revision.
+      description: Blocks merges until architecture policy and change-scope evidence
+        exist for this revision.
       triggers:
         - on-code-pushed
         - on-merge
@@ -39,5 +40,4 @@ resources:
 app:
   runtime:
     name: nodejs22.x
-  # placeholder: `forge register` replaces this with the real app id (see docs/gate-log.md)
-  id: ari:cloud:ecosystem::app/00000000-0000-4000-8000-000000000000
+  id: ari:cloud:ecosystem::app/363faa04-3bbe-43de-8cc4-eb21dccfcac1
