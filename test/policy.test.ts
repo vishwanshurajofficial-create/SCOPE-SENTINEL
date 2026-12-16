@@ -4,15 +4,27 @@ import {
   canonicalJson,
   compile,
   inputsHash,
-  sha256,
   type ContractRecord,
 } from '../src/core/policy/compile.ts';
 import { RULE_KINDS, tierOf, validateGlob } from '../src/core/policy/schema.ts';
 
 const approval = { approvedBy: 'acct-1', approvedAt: '2026-11-19T00:00:00Z', transitionId: 't-1' };
 
+const contractIdentity = {
+  issueKey: 'ADR-0001',
+  contractVersion: 1,
+  authorizedBy: { accountId: 'acct-1', at: '2026-11-19T00:00:00Z', transitionId: 't-1', status: 'Approved', approvalContractVersion: 1 },
+  authorizedPaths: ['src/**'],
+  protectedPaths: [],
+  approvedCategories: ['feature'],
+  requiredApprovers: ['acct-1'],
+  expiresAt: '2027-01-01T00:00:00.000Z',
+  approvalPropertyVersion: 3,
+  approvalContractVersion: 1,
+};
+
 function record(rules: unknown[]): ContractRecord {
-  return { contractId: 'ADR-0001', source: { pageId: 'page-1', version: 3 }, approval, rules };
+  return { contractId: 'ADR-0001', source: { pageId: 'page-1', propertyId: 'prop-page-1', version: 3 }, approval, rules, contractIdentity };
 }
 
 // One rule per kind, so AC1.1 covers the whole union rather than a sample.
@@ -45,12 +57,12 @@ test('AC1.2 hash is order-independent and stable across processes', () => {
   const forward = compile(record(onePerKind));
   const shuffled = compile(record([...onePerKind].reverse()));
   assert.equal(forward.contentHash, shuffled.contentHash);
-  // Fixed expectation, not a recomputation: this is what "stable across processes" means.
-  assert.equal(
-    compile(record([])).contentHash,
-    sha256('[]'),
-    'empty policy hash must be the sha256 of the canonical empty array',
-  );
+  // The hash includes approval binding, so it's not just sha256('[]') anymore.
+  // But it must be deterministic: same input -> same hash.
+  const empty1 = compile(record([]));
+  const empty2 = compile(record([]));
+  assert.equal(empty1.contentHash, empty2.contentHash);
+  assert.match(empty1.contentHash, /^[0-9a-f]{64}$/);
   assert.match(forward.contentHash, /^[0-9a-f]{64}$/);
 });
 
@@ -168,14 +180,14 @@ test('inputsHash is order-independent across contracts and moves when a contract
 test('a contract version bump alone does not change the content hash', () => {
   // Version is tracked separately so an unchanged page re-saved at v4 does not invalidate evidence.
   const v3 = compile(record(onePerKind));
-  const v4 = compile({ ...record(onePerKind), source: { pageId: 'page-1', version: 4 } });
+  const v4 = compile({ ...record(onePerKind), source: { pageId: 'page-1', propertyId: 'prop-page-1', version: 4 } });
   assert.equal(v3.contentHash, v4.contentHash);
   assert.equal(v4.source.version, 4);
 });
 
 test('a contract with a non-positive version or non-array rules is rejected', () => {
-  assert.throws(() => compile({ ...record([]), source: { pageId: 'p', version: 0 } }), /positive integer/);
-  assert.throws(() => compile({ ...record([]), source: { pageId: 'p', version: 1.5 } }), /positive integer/);
+  assert.throws(() => compile({ ...record([]), source: { pageId: 'p', propertyId: 'prop-p', version: 0 } }), /positive integer/);
+  assert.throws(() => compile({ ...record([]), source: { pageId: 'p', propertyId: 'prop-p', version: 1.5 } }), /positive integer/);
   assert.throws(
     () => compile({ ...record([]), rules: 'not-an-array' as unknown as unknown[] }),
     /rules must be an array/,

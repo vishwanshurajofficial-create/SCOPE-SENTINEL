@@ -60,7 +60,7 @@ const contract = {
   state: 'ACTIVE',
   // Where the rules page is. The contract names it, and the reader follows it (see readContract).
   policy: { pageId: PAGE },
-  authorizedBy: { accountId: ACCOUNT, at: AT, transitionId: '31', status: 'Approved' },
+  authorizedBy: { accountId: ACCOUNT, at: AT, transitionId: '31', status: 'Approved', approvalContractVersion: 3 },
 };
 
 const rulesProperty = {
@@ -69,7 +69,7 @@ const rulesProperty = {
       key: 'scope-sentinel-rules',
       value: {
         rules: [{ kind: 'PROTECTED_PATH', id: 'no-deep-imports', severity: 'BLOCKING', path: 'src/**' }],
-        approval: { approvedBy: ACCOUNT, transitionId: '31', approvedAt: AT },
+        approval: { approvedBy: ACCOUNT, transitionId: '31', approvedAt: AT, approvalPropertyVersion: 7 },
         approvedStatus: 'Approved',
       },
       version: { number: 7 },
@@ -96,6 +96,15 @@ function transport(
   const calls: string[] = [];
   const respond = async (target: { value: string }) => {
     calls.push(target.value);
+    // Handle current issue status endpoint: /rest/api/3/issue/{key}?fields=status
+    if (target.value.includes('/issue/') && target.value.includes('fields=status')) {
+      const match = target.value.match(/\/issue\/([^?]+)\?fields=status/);
+      if (match) {
+        // Return Approved for any issue key in tests
+        return { ok: true, status: 200, json: async () => ({ fields: { status: { name: 'Approved' } } }) };
+      }
+      return { ok: false, status: 404, json: async () => ({ error: 'not found' }) };
+    }
     const status = target.value.includes('scope-sentinel-contract')
       ? (overrides.contractStatus ?? overrides.status ?? 200)
       : (overrides.status ?? 200);

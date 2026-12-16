@@ -29,6 +29,12 @@ import {
   save,
   validate,
   withRepository,
+  getApprovalStatus,
+  initializeApprovers,
+  addApprover,
+  removeApprover,
+  approveCurrentPolicy,
+  revokeCurrentApproval,
   type AdminContext,
   type AdminDeps,
   type Authorization,
@@ -285,15 +291,47 @@ export function createAdminHandlers(deps: AdminDeps = adminDeps()) {
       );
       return result;
     },
+    getApprovalStatus: async (request: AdminRequest): Promise<Readiness> => {
+      const context = contextOf(request.context);
+      return withRepository(await getApprovalStatus(context, deps), context);
+    },
+    initializeApprovers: async (request: AdminRequest<{ accounts?: unknown }>): Promise<Readiness> => {
+      const context = contextOf(request.context);
+      const accounts = Array.isArray(request.payload?.accounts) ? request.payload.accounts.filter((a): a is string => typeof a === 'string') : [];
+      return withRepository(await initializeApprovers(context, accounts, deps), context);
+    },
+    addApprover: async (request: AdminRequest<{ accountId?: unknown }>): Promise<Readiness> => {
+      const context = contextOf(request.context);
+      const accountId = typeof request.payload?.accountId === 'string' ? request.payload.accountId : '';
+      return withRepository(await addApprover(context, accountId, deps), context);
+    },
+    removeApprover: async (request: AdminRequest<{ accountId?: unknown }>): Promise<Readiness> => {
+      const context = contextOf(request.context);
+      const accountId = typeof request.payload?.accountId === 'string' ? request.payload.accountId : '';
+      return withRepository(await removeApprover(context, accountId, deps), context);
+    },
+    approveCurrentPolicy: async (request: AdminRequest): Promise<Readiness> => {
+      const context = contextOf(request.context);
+      return withRepository(await approveCurrentPolicy(context, deps), context);
+    },
+    revokeCurrentApproval: async (request: AdminRequest): Promise<Readiness> => {
+      const context = contextOf(request.context);
+      return withRepository(await revokeCurrentApproval(context, deps), context);
+    },
   };
 }
 
 /** Forge resolver entrypoint: bitbucket:repoSettingsMenuPage -> src/forge/resolver.resolver */
-// One handler set, so a test asserting these three keys is asserting the real surface.
 const handlers = createAdminHandlers();
 export const resolver = new Resolver()
   .define('getConfiguration', handlers.getConfiguration)
   .define('validateConfiguration', handlers.validateConfiguration)
-  .define('saveConfiguration', handlers.saveConfiguration);
+  .define('saveConfiguration', handlers.saveConfiguration)
+  .define('getApprovalStatus', handlers.getApprovalStatus)
+  .define('initializeApprovers', handlers.initializeApprovers)
+  .define('addApprover', handlers.addApprover)
+  .define('removeApprover', handlers.removeApprover)
+  .define('approveCurrentPolicy', handlers.approveCurrentPolicy)
+  .define('revokeCurrentApproval', handlers.revokeCurrentApproval);
 
 export { readinessOf };

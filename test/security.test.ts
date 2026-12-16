@@ -15,6 +15,19 @@ import type { Verdict } from '../src/core/policy/evaluate.ts';
 
 const approval = { approvedBy: 'a', approvedAt: '2026-11-19T00:00:00Z', transitionId: 't' };
 
+const contractIdentity = {
+  issueKey: 'C',
+  contractVersion: 1,
+  authorizedBy: { accountId: 'a', at: '2026-11-19T00:00:00Z', transitionId: 't', status: 'Approved', approvalContractVersion: 1 },
+  authorizedPaths: ['src/**'],
+  protectedPaths: [],
+  approvedCategories: ['feature'],
+  requiredApprovers: ['a'],
+  expiresAt: '2027-01-01T00:00:00.000Z',
+  approvalPropertyVersion: 3,
+  approvalContractVersion: 1,
+};
+
 /** A decided, non-blocking verdict: zero verdicts now means "nothing evaluated" (INCOMPLETE). */
 const CLEAN_VERDICT: Verdict = {
   ruleId: 'r',
@@ -26,7 +39,7 @@ const CLEAN_VERDICT: Verdict = {
   detail: 'ok',
 };
 const policy = (rules: unknown[]) =>
-  compile({ contractId: 'C', source: { pageId: 'p', version: 1 }, approval, rules });
+  compile({ contractId: 'C', source: { pageId: 'p', propertyId: 'prop-p', version: 1 }, approval, rules, contractIdentity });
 
 const file = (path: string, specifiers: string[] = []): ChangedFile => ({
   path,
@@ -88,7 +101,7 @@ test('expiresAt must be a real ISO 8601 timestamp, not any Date.parse-able strin
     requiredApprovers: ['a'],
     expiresAt: '2026-12-31T00:00:00Z',
     state: 'ACTIVE',
-    authorizedBy: { accountId: 'a', at: '2026-11-01T00:00:00Z', transitionId: 't', status: 'Approved' },
+    authorizedBy: { accountId: 'a', at: '2026-11-01T00:00:00Z', transitionId: 't', status: 'Approved', approvalContractVersion: 1 },
   };
   assert.doesNotThrow(() => validateChangeContract(base));
   // '2026/12/31' parses locally, 'next tuesday' may parse depending on runtime. Neither is ISO.
@@ -107,7 +120,7 @@ test('a date-only expiry is rejected because it would be read as UTC, not local 
     requiredApprovers: ['a'],
     expiresAt: '2026-12-31T00:00:00Z',
     state: 'ACTIVE',
-    authorizedBy: { accountId: 'a', at: '2026-11-01T00:00:00Z', transitionId: 't', status: 'Approved' },
+    authorizedBy: { accountId: 'a', at: '2026-11-01T00:00:00Z', transitionId: 't', status: 'Approved', approvalContractVersion: 1 },
   };
   // ES spec: '2026-12-31' is UTC midnight but '2026-12-31T00:00:00' is LOCAL midnight. A contract
   // could expire hours earlier or later than its author intended. Require an explicit offset.

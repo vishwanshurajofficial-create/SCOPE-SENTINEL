@@ -63,7 +63,7 @@ const baseContract: JiraChangeContract = {
   requiredApprovers: ['acct-1'],
   expiresAt: '2026-12-31T00:00:00Z',
   state: 'ACTIVE',
-  authorizedBy: { accountId: 'acct-1', at: '2026-11-01T00:00:00Z', transitionId: 't-9', status: 'Approved' },
+  authorizedBy: { accountId: 'acct-1', at: '2026-11-01T00:00:00Z', transitionId: 't-9', status: 'Approved', approvalContractVersion: 2 },
 };
 const now = new Date('2026-11-19T00:00:00Z');
 

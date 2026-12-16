@@ -30,12 +30,12 @@ export interface Mapping {
 /** The two operations the registry needs, so a fixture store in a test is four lines. */
 export interface ConfigStore {
   get(key: string): Promise<unknown>;
-  set(key: string, value: unknown): Promise<void>;
+  set<T>(key: string, value: T, options?: Record<string, unknown>): Promise<void>;
 }
 
 export const forgeConfigStore: ConfigStore = {
   get: (key) => kvs.get(key),
-  set: (key, value) => kvs.set(key, value),
+  set: (key, value, options) => kvs.set(key, value, options),
 };
 
 /** A Jira issue key is used in a URL path and as a record id. `route` refuses separators; this refuses nonsense. */
@@ -49,6 +49,42 @@ export const PAGE_ID = /^\d+$/;
  */
 export function mappingKey(address: PolicyAddress): string {
   return `config.${sha256(`${address.workspaceUuid}|${address.repositoryUuid}`)}`;
+}
+
+/** Derive a scope hash that binds installation, workspace, and repository identity. */
+export function scopeHash(address: PolicyAddress & { installationId: string }): string {
+  return sha256(`${address.installationId}|${address.workspaceUuid}|${address.repositoryUuid}`);
+}
+
+/** Derive an issue hash that binds the scope and the Jira issue key. */
+export function issueHash(scopeHash: string, issueKey: string): string {
+  return sha256(`${scopeHash}|${issueKey}`);
+}
+
+/** Approval event key: `approval.<scopeHash>.<approvalId>` — create-only via FAIL_IF_EXISTS. */
+export function approvalKey(scopeHash: string, approvalId: string): string {
+  return `approval.${scopeHash}.${approvalId}`;
+}
+
+/** Revocation marker key: `revoked.<scopeHash>.<approvalId>` — create-only via FAIL_IF_EXISTS. */
+export function revokedKey(scopeHash: string, approvalId: string): string {
+  return `revoked.${scopeHash}.${approvalId}`;
+}
+
+/** Active pointer key: `active.<scopeHash>.<issueHash>` — mutable via OVERRIDE. */
+export function activeKey(scopeHash: string, issueHash: string): string {
+  return `active.${scopeHash}.${issueHash}`;
+}
+
+/** Approver allowlist key: `approvers.<scopeHash>` — mutable via OVERRIDE (admin only). */
+export function approversKey(scopeHash: string): string {
+  return `approvers.${scopeHash}`;
+}
+
+/** Get the Forge installation ID from the environment. */
+export function getInstallationId(): string {
+  const id = process.env.FORGE_INSTALLATION_ID ?? process.env.INSTALLATION_ID ?? 'local-dev';
+  return id;
 }
 
 /** Validates and narrows a stored or submitted mapping. Throws: a bad mapping is never half-used. */
@@ -98,4 +134,73 @@ export async function writeMapping(
   const parsed = parseMapping(mapping);
   await store.set(mappingKey(address), parsed);
   return parsed;
+}
+
+/** Generate a cryptographically random approval ID. */
+export function generateApprovalId(scopeHash: string): string {
+  const timestamp = new Date().toISOString();
+  const nonce = crypto.randomUUID();
+  return sha256(`${scopeHash}|${timestamp}|${nonce}`);
+}
+
+/** Approver allowlist stored in KVS. */
+export interface ApproverList {
+  schemaVersion: 1;
+  accounts: string[];
+  updatedAt: string;
+  updatedBy: string;
+}
+
+/** Approval event — immutable, create-only via FAIL_IF_EXISTS. */
+export interface ApprovalEvent {
+  schemaVersion: 1;
+  approvalId: string;
+  eventType: 'APPROVED';
+  scopeHash: string;
+  installationId: string;
+  workspaceUuid: string;
+  repositoryUuid: string;
+  jiraIssueKey: string;
+  contractDigest: string;
+  rulesDigest: string;
+  policyDigest: string;
+  approverAccountId: string;
+  approvalTimestamp: string;
+  approvalReference: string;
+  // Explicit Confluence identity binding
+  confluencePageId: string;
+  confluencePropertyKey: string;
+  confluencePropertyId: string;
+  confluencePropertyVersion: number;
+}
+
+/** Revocation marker — immutable, create-only via FAIL_IF_EXISTS. */
+export interface RevocationEvent {
+  schemaVersion: 1;
+  revocationId: string;
+  eventType: 'REVOKED';
+  approvalId: string;
+  scopeHash: string;
+  revokerAccountId: string;
+  revocationTimestamp: string;
+  revocationReference: string;
+  reason?: string;
+}
+
+/** Active pointer — mutable, updated via OVERRIDE. */
+export interface ActivePointer {
+  schemaVersion: 1;
+  scopeHash: string;
+  issueHash: string;
+  jiraIssueKey: string;
+  status: 'APPROVED' | 'REVOKED' | 'ABSENT';
+  approvalId?: string;
+  policyDigest?: string;
+  pointerRevisionId: string;
+  updatedAt: string;
+  updatedBy: string;
+  // Revoked state fields
+  revokedAt?: string;
+  revokedBy?: string;
+  revokedApprovalId?: string;
 }

@@ -17,8 +17,11 @@ export interface Approval {
 }
 
 export interface ContractSource {
-  /** Confluence page id, or the Jira issue key. Re-read at analysis time to detect edits. */
+  /** Confluence page id. */
   pageId: string;
+  /** Confluence page property id (the `id` field from the page-properties response). */
+  propertyId: string;
+  /** Platform-managed property version. */
   version: number;
 }
 
@@ -27,6 +30,19 @@ export interface ContractRecord {
   source: ContractSource;
   approval: Approval | null;
   rules: unknown[];
+  /** Jira contract identity for binding approval to contract. Optional when contract is not available. */
+  contractIdentity?: {
+    issueKey: string;
+    contractVersion: number;
+    authorizedBy: { accountId: string; at: string; transitionId: string; status: string; approvalContractVersion: number };
+    authorizedPaths: string[];
+    protectedPaths: string[];
+    approvedCategories: string[];
+    requiredApprovers: string[];
+    expiresAt: string;
+    approvalPropertyVersion: number;
+    approvalContractVersion: number;
+  };
 }
 
 export interface CompiledPolicy {
@@ -37,8 +53,10 @@ export interface CompiledPolicy {
   ruleCount: number;
   tierACount: number;
   tierBCount: number;
-  /** sha256 over the canonical form of `rules`. Order-independent (rules are sorted). */
+  /** sha256 over the canonical form of `rules` + approval metadata + contract identity (when available). Order-independent (rules are sorted). */
   contentHash: string;
+  /** The identity of the contract and approval this policy was compiled from, for verification. Optional when contract is not available. */
+  contractIdentity?: ContractRecord['contractIdentity'];
 }
 
 /**
@@ -110,15 +128,40 @@ export function compile(record: ContractRecord): CompiledPolicy {
   const rules = sortRules(record.rules.map(validateRule));
   const byTier = (tier: 'A' | 'B') => rules.filter((rule) => tierOf(rule.kind) === tier).length;
 
-  return {
-    contractId: record.contractId,
-    source: { pageId: record.source.pageId, version: record.source.version },
+  // The content hash binds the rules to the exact approval and contract identity (when available).
+  // Any change to rules, approval, Confluence page identity, or Jira contract invalidates the hash.
+  // Page version is tracked separately for edit detection but not included in the hash:
+  // a property version bump without content change should not invalidate the approval.
+  const approvalBinding = {
+    approvedBy: record.approval.approvedBy,
+    approvedAt: record.approval.approvedAt,
+    transitionId: record.approval.transitionId,
+    pageId: record.source.pageId,
+    contract: record.contractIdentity ? {
+      issueKey: record.contractIdentity.issueKey,
+      contractVersion: record.contractIdentity.contractVersion,
+      authorizedBy: record.contractIdentity.authorizedBy,
+      authorizedPaths: record.contractIdentity.authorizedPaths,
+      protectedPaths: record.contractIdentity.protectedPaths,
+      approvedCategories: record.contractIdentity.approvedCategories,
+      requiredApprovers: record.contractIdentity.requiredApprovers,
+      expiresAt: record.contractIdentity.expiresAt,
+      approvalPropertyVersion: record.contractIdentity.approvalPropertyVersion,
+      approvalContractVersion: record.contractIdentity.approvalContractVersion,
+    } : undefined,
+  };
+  const contentHash = sha256(canonicalJson({ rules, approvalBinding }));
+
+    return {
+      contractId: record.contractId,
+      source: { pageId: record.source.pageId, propertyId: record.source.propertyId, version: record.source.version },
     compilerVersion: COMPILER_VERSION,
     rules,
     ruleCount: rules.length,
     tierACount: byTier('A'),
     tierBCount: byTier('B'),
-    contentHash: sha256(canonicalJson(rules)),
+    contentHash,
+    contractIdentity: record.contractIdentity,
   };
 }
 

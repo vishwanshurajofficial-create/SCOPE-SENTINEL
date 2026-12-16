@@ -19,8 +19,21 @@ const PR = { id: 7, repoFullName: 'acme/shop', workspace: 'acme' };
 const SOURCE = 'a'.repeat(40);
 const TARGET = 'b'.repeat(40);
 
+const contractIdentity = {
+  issueKey: 'ADR-1',
+  contractVersion: 1,
+  authorizedBy: { accountId: 'acct-1', at: '2026-11-19T00:00:00Z', transitionId: 't-1', status: 'Approved', approvalContractVersion: 1 },
+  authorizedPaths: ['src/**'],
+  protectedPaths: [],
+  approvedCategories: ['feature'],
+  requiredApprovers: ['acct-1'],
+  expiresAt: '2027-01-01T00:00:00.000Z',
+  approvalPropertyVersion: 3,
+  approvalContractVersion: 1,
+};
+
 function policy(rules: unknown[] = [], contractId = 'ADR-1'): CompiledPolicy {
-  return compile({ contractId, source: { pageId: 'p', version: 1 }, approval, rules });
+  return compile({ contractId, source: { pageId: 'p', propertyId: 'prop-p', version: 1 }, approval, rules, contractIdentity });
 }
 
 const PASSING = policy([{ kind: 'PROTECTED_PATH', id: 'r', severity: 'BLOCKING', path: 'src/billing/**' }]);

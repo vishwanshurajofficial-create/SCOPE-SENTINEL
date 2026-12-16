@@ -11,12 +11,15 @@
  *     caller, and reads or writes only the key that identity hashes to.
  *  3. **Saved is not ready.** A mapping is only READY when the contract, its approval provenance, the
  *     page property and the compile all pass. Anything less is reported as what it is.
+ *  4. **Approval and revocation require explicit backend authorization.** The resolver context accountId
+ *     is the only trusted identity; client payloads are never trusted for actor identity.
  *
  * No `@forge/api` here: authorisation is injected as a function so the tests can prove the refusal
  * paths, and so this file can be reviewed without knowing which product answered.
  */
 import { compile } from '../core/policy/compile.ts';
 import { contractBlocker, validateChangeContract } from '../core/contract/changeContract.ts';
+import { sha256, canonicalJson } from '../core/policy/compile.ts';
 import {
   ISSUE_KEY,
   PAGE_ID,
@@ -24,11 +27,23 @@ import {
   parseMapping,
   readMapping,
   writeMapping,
+  scopeHash,
+  issueHash,
+  approvalKey,
+  revokedKey,
+  activeKey,
+  approversKey,
+  getInstallationId,
+  generateApprovalId,
   type ConfigStore,
   type Mapping,
   type PolicyAddress,
+  type ApproverList,
+  type ApprovalEvent,
+  type RevocationEvent,
+  type ActivePointer,
 } from './configRegistry.ts';
-import { verifyPolicy, type PolicyTransport } from './policySource.ts';
+import { verifyPolicy, type PolicyTransport, readStatusChanges, readContract, readRules, readCurrentIssueStatus, text, transitionBlocker, forgePolicyTransport } from './policySource.ts';
 
 /**
  * The states the page reports. `VALIDATING` is a frontend-only state (a request is in flight), so it
@@ -40,7 +55,11 @@ export type ReadinessState =
   | 'READY'
   | 'INVALID'
   | 'INCOMPLETE'
-  | 'AUTHORIZATION_DENIED';
+  | 'AUTHORIZATION_DENIED'
+  | 'POLICY_CHANGED'
+  | 'APPROVED'
+  | 'REVOKED'
+  | 'CONFLICT';
 
 /**
  * The result of asking whether the *caller* may manage this repository's governance.
@@ -69,6 +88,15 @@ export interface Readiness {
     tierBCount: number;
     pageVersion: number;
     expiresAt: string;
+    approvalStatus?: {
+      status: 'ABSENT' | 'APPROVED' | 'REVOKED' | 'POLICY_CHANGED';
+      approvalId?: string;
+      approvalReference?: string;
+      approvedAt?: string;
+      revokedAt?: string;
+      revokedBy?: string;
+      policyDigest?: string;
+    };
   };
   /** Which step refused. Drives the page's advice, not the decision. */
   stage?: string;
@@ -371,6 +399,667 @@ export async function save(
 }
 
 /**
+ * Get the current approval status for the mapped issue.
+ * Returns the active pointer state and the approval event if approved.
+ */
+export async function getApprovalStatus(
+  context: AdminContext,
+  deps: AdminDeps,
+): Promise<Readiness> {
+  if (context.accountId === undefined) {
+    return {
+      state: 'AUTHORIZATION_DENIED',
+      detail: 'this page must be used by a signed-in account that administers this repository',
+      mapping: null,
+    };
+  }
+  const address = addressOf(context);
+  const mapping = await storedMapping(address, deps.store);
+  if (mapping === null) {
+    return {
+      state: 'NOT_CONFIGURED',
+      detail: 'no governance mapping is saved for this repository',
+      mapping: null,
+    };
+  }
+
+  const sc = scopeHash({ ...address, installationId: getInstallationId() });
+  const ih = issueHash(sc, mapping.issueKey);
+  const activeRaw = await deps.store.get(activeKey(sc, ih));
+  const active = activeRaw as ActivePointer | null;
+
+  if (!active || active.status === 'ABSENT') {
+    return {
+      state: 'NOT_CONFIGURED',
+      detail: 'no approval has been recorded for this issue',
+      mapping,
+    };
+  }
+
+  return {
+    state: active.status === 'APPROVED' ? 'APPROVED' : 'REVOKED',
+    detail: active.status === 'APPROVED'
+      ? `approved by ${active.updatedBy} at ${active.updatedAt}`
+      : `revoked by ${active.revokedBy || 'unknown'} at ${active.revokedAt || 'unknown'}`,
+    mapping,
+    policy: {
+      contractId: mapping.issueKey,
+      ruleCount: 0,
+      tierACount: 0,
+      tierBCount: 0,
+      pageVersion: 0,
+      expiresAt: '',
+      approvalStatus: {
+        status: active.status,
+        approvalId: active.approvalId ?? '',
+        ...(active.policyDigest ? { policyDigest: active.policyDigest } : {}),
+        ...(active.status === 'APPROVED' ? { approvedAt: active.updatedAt } : {}),
+        ...(active.status === 'REVOKED' ? { revokedAt: active.revokedAt, revokedBy: active.revokedBy } : {}),
+      },
+    },
+    stage: 'approval',
+  };
+}
+
+/**
+ * Initialize or replace the approver allowlist for this repository.
+ * Requires workspace admin + repository admin authorization.
+ */
+export async function initializeApprovers(
+  context: AdminContext,
+  accounts: string[],
+  deps: AdminDeps,
+): Promise<Readiness> {
+  if (context.accountId === undefined) {
+    return {
+      state: 'AUTHORIZATION_DENIED',
+      detail: 'this page must be used by a signed-in account that administers this repository',
+      mapping: null,
+    };
+  }
+  if (!accounts.length) {
+    return {
+      state: 'INVALID',
+      detail: 'approver list cannot be empty',
+      mapping: null,
+      stage: 'approvers',
+    };
+  }
+
+  const address = addressOf(context);
+  const mapping = await storedMapping(address, deps.store);
+  if (mapping === null) {
+    return {
+      state: 'NOT_CONFIGURED',
+      detail: 'no governance mapping is saved for this repository',
+      mapping: null,
+    };
+  }
+
+  const authorization = await deps.authorize(address, context.accountId);
+  if (!authorization.ok) {
+    return {
+      state: 'AUTHORIZATION_DENIED',
+      detail: authorization.detail,
+      mapping,
+      stage: authorization.reason,
+    };
+  }
+
+  const sc = scopeHash({ ...address, installationId: getInstallationId() });
+  const approverList: ApproverList = {
+    schemaVersion: 1,
+    accounts,
+    updatedAt: deps.now().toISOString(),
+    updatedBy: context.accountId,
+  };
+  await deps.store.set(approversKey(sc), approverList, { keyPolicy: 'OVERRIDE' });
+
+  return {
+    state: 'READY',
+    detail: `approver list initialized with ${accounts.length} account(s)`,
+    mapping,
+    stage: 'approvers',
+  };
+}
+
+/**
+ * Add an approver to the allowlist.
+ * Requires workspace admin + repository admin authorization.
+ */
+export async function addApprover(
+  context: AdminContext,
+  accountId: string,
+  deps: AdminDeps,
+): Promise<Readiness> {
+  if (context.accountId === undefined) {
+    return {
+      state: 'AUTHORIZATION_DENIED',
+      detail: 'this page must be used by a signed-in account that administers this repository',
+      mapping: null,
+    };
+  }
+  if (!accountId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(accountId)) {
+    return {
+      state: 'INVALID',
+      detail: 'invalid Jira accountId format',
+      mapping: null,
+      stage: 'approvers',
+    };
+  }
+
+  const address = addressOf(context);
+  const mapping = await storedMapping(address, deps.store);
+  if (mapping === null) {
+    return {
+      state: 'NOT_CONFIGURED',
+      detail: 'no governance mapping is saved for this repository',
+      mapping: null,
+    };
+  }
+
+  const authorization = await deps.authorize(address, context.accountId);
+  if (!authorization.ok) {
+    return {
+      state: 'AUTHORIZATION_DENIED',
+      detail: authorization.detail,
+      mapping,
+      stage: authorization.reason,
+    };
+  }
+
+  const sc = scopeHash({ ...address, installationId: getInstallationId() });
+  const existing = await deps.store.get(approversKey(sc));
+  if (!existing) {
+    return {
+      state: 'INCOMPLETE',
+      detail: 'approver list not initialized',
+      mapping,
+      stage: 'approvers',
+    };
+  }
+  const approvers = existing as ApproverList;
+  if (!approvers.accounts.includes(accountId)) {
+    approvers.accounts.push(accountId);
+    approvers.updatedAt = deps.now().toISOString();
+    approvers.updatedBy = context.accountId;
+    await deps.store.set(approversKey(sc), approvers, { keyPolicy: 'OVERRIDE' });
+  }
+
+  return {
+    state: 'READY',
+    detail: `approver added: ${accountId}`,
+    mapping,
+    stage: 'approvers',
+  };
+}
+
+/**
+ * Remove an approver from the allowlist.
+ * Requires workspace admin + repository admin authorization.
+ */
+export async function removeApprover(
+  context: AdminContext,
+  accountId: string,
+  deps: AdminDeps,
+): Promise<Readiness> {
+  if (context.accountId === undefined) {
+    return {
+      state: 'AUTHORIZATION_DENIED',
+      detail: 'this page must be used by a signed-in account that administers this repository',
+      mapping: null,
+    };
+  }
+
+  const address = addressOf(context);
+  const mapping = await storedMapping(address, deps.store);
+  if (mapping === null) {
+    return {
+      state: 'NOT_CONFIGURED',
+      detail: 'no governance mapping is saved for this repository',
+      mapping: null,
+    };
+  }
+
+  const authorization = await deps.authorize(address, context.accountId);
+  if (!authorization.ok) {
+    return {
+      state: 'AUTHORIZATION_DENIED',
+      detail: authorization.detail,
+      mapping,
+      stage: authorization.reason,
+    };
+  }
+
+  const sc = scopeHash({ ...address, installationId: getInstallationId() });
+  const existing = await deps.store.get(approversKey(sc));
+  if (!existing) {
+    return {
+      state: 'INCOMPLETE',
+      detail: 'approver list not initialized',
+      mapping,
+      stage: 'approvers',
+    };
+  }
+  const approvers = existing as ApproverList;
+  const idx = approvers.accounts.indexOf(accountId);
+  if (idx === -1) {
+    return {
+      state: 'INVALID',
+      detail: 'account not in approver list',
+      mapping,
+      stage: 'approvers',
+    };
+  }
+  approvers.accounts.splice(idx, 1);
+  approvers.updatedAt = deps.now().toISOString();
+  approvers.updatedBy = context.accountId;
+  await deps.store.set(approversKey(sc), approvers, { keyPolicy: 'OVERRIDE' });
+
+  return {
+    state: 'READY',
+    detail: `approver removed: ${accountId}`,
+    mapping,
+    stage: 'approvers',
+  };
+}
+
+/**
+ * Approve the current policy for the mapped issue.
+ * Requires the caller to be in the trusted approver allowlist.
+ */
+export async function approveCurrentPolicy(
+  context: AdminContext,
+  deps: AdminDeps,
+): Promise<Readiness> {
+  if (context.accountId === undefined) {
+    return {
+      state: 'AUTHORIZATION_DENIED',
+      detail: 'this page must be used by a signed-in account that administers this repository',
+      mapping: null,
+    };
+  }
+
+  const address = addressOf(context);
+  const mapping = await storedMapping(address, deps.store);
+  if (mapping === null) {
+    return {
+      state: 'NOT_CONFIGURED',
+      detail: 'no governance mapping is saved for this repository',
+      mapping: null,
+    };
+  }
+
+  // Check approver authorization
+  const sc = scopeHash({ ...address, installationId: getInstallationId() });
+  const approvers = await deps.store.get(approversKey(sc));
+  if (!approvers || !(approvers as ApproverList).accounts.includes(context.accountId)) {
+    return {
+      state: 'AUTHORIZATION_DENIED',
+      detail: 'this account is not authorized to approve policies for this repository',
+      mapping,
+      stage: 'approvers',
+    };
+  }
+
+  // Read and validate current policy directly (NOT via verifyPolicy, which requires an existing
+  // ledger via verifyApprovalLedger - that would make first approval impossible).
+  const { statusChanges, changelogIds } = await readStatusChanges(mapping.issueKey, deps.transport ?? forgePolicyTransport);
+
+  const { contract, pageId } = await readContract(mapping.issueKey, deps.transport ?? forgePolicyTransport);
+
+  const blocker = contractBlocker(contract, deps.now());
+  if (blocker) {
+    return {
+      state: 'INVALID',
+      detail: blocker,
+      mapping,
+      stage: 'contract',
+    };
+  }
+
+  const { rules, approval, approvedStatus, propertyVersion, propertyId: confluencePropertyId } = await readRules(pageId, deps.transport ?? forgePolicyTransport);
+
+  const claim = {
+    accountId: text(approval.approvedBy) ?? '',
+    transitionId: text(approval.transitionId) ?? '',
+    at: text(approval.approvedAt) ?? '',
+    approvalPropertyVersion: Number(approval.approvalPropertyVersion ?? NaN),
+  };
+  const approvalBlocker = transitionBlocker(claim, statusChanges, changelogIds, approvedStatus);
+  if (approvalBlocker !== null) {
+    return {
+      state: 'INCOMPLETE',
+      detail: `policy approval is not proven: ${approvalBlocker}`,
+      mapping,
+      stage: 'approval',
+    };
+  }
+  if (!Number.isInteger(claim.approvalPropertyVersion) || claim.approvalPropertyVersion < 1) {
+    return {
+      state: 'INCOMPLETE',
+      detail: 'the governance page approval.approvalPropertyVersion is required and must be a positive integer',
+      mapping,
+      stage: 'approval',
+    };
+  }
+  if (propertyVersion !== claim.approvalPropertyVersion) {
+    return {
+      state: 'INCOMPLETE',
+      detail: `Confluence page property version (${propertyVersion}) does not match approvalPropertyVersion (${claim.approvalPropertyVersion}); the page was edited after approval — re-approval required`,
+      mapping,
+      stage: 'approval',
+    };
+  }
+
+  // Cross-system consistency: Jira contract authorizedBy must match Confluence approval.
+  const jiraAuth = contract.authorizedBy;
+  if (jiraAuth.accountId !== claim.accountId) {
+    return {
+      state: 'INCOMPLETE',
+      detail: `cross-system mismatch: Jira contract authorizedBy.accountId (${jiraAuth.accountId}) != Confluence approval.approvedBy (${claim.accountId})`,
+      mapping,
+      stage: 'approval',
+    };
+  }
+  if (jiraAuth.at !== claim.at) {
+    return {
+      state: 'INCOMPLETE',
+      detail: `cross-system mismatch: Jira contract authorizedBy.at (${jiraAuth.at}) != Confluence approval.approvedAt (${claim.at})`,
+      mapping,
+      stage: 'approval',
+    };
+  }
+  if (jiraAuth.transitionId !== claim.transitionId) {
+    return {
+      state: 'INCOMPLETE',
+      detail: `cross-system mismatch: Jira contract authorizedBy.transitionId (${jiraAuth.transitionId}) != Confluence approval.transitionId (${claim.transitionId})`,
+      mapping,
+      stage: 'approval',
+    };
+  }
+  if (jiraAuth.status !== approvedStatus) {
+    return {
+      state: 'INCOMPLETE',
+      detail: `cross-system mismatch: Jira contract authorizedBy.status (${jiraAuth.status}) != Confluence approvedStatus (${approvedStatus})`,
+      mapping,
+      stage: 'approval',
+    };
+  }
+  if (typeof jiraAuth.approvalContractVersion !== 'number' || !Number.isInteger(jiraAuth.approvalContractVersion) || jiraAuth.approvalContractVersion < 1) {
+    return {
+      state: 'INCOMPLETE',
+      detail: 'Jira contract authorizedBy.approvalContractVersion is required and must be a positive integer',
+      mapping,
+      stage: 'contract',
+    };
+  }
+  if (contract.version !== jiraAuth.approvalContractVersion) {
+    return {
+      state: 'INCOMPLETE',
+      detail: `Jira contract version (${contract.version}) does not match approvalContractVersion (${jiraAuth.approvalContractVersion}); the contract was edited after approval — re-approval required`,
+      mapping,
+      stage: 'contract',
+    };
+  }
+
+  // Current issue status must match the approved status.
+  const currentStatus = await readCurrentIssueStatus(mapping.issueKey, deps.transport ?? forgePolicyTransport);
+  if (currentStatus === null) {
+    return {
+      state: 'INCOMPLETE',
+      detail: 'could not read current Jira issue status',
+      mapping,
+      stage: 'contract',
+    };
+  }
+  if (currentStatus !== approvedStatus) {
+    return {
+      state: 'INCOMPLETE',
+      detail: `current Jira issue status (${currentStatus}) does not match approved status (${approvedStatus}); approval is stale`,
+      mapping,
+      stage: 'contract',
+    };
+  }
+
+  // Compute digests from current policy
+  const contractDigest = sha256(canonicalJson({
+    issueKey: contract.issueKey,
+    authorizedPaths: contract.authorizedPaths,
+    protectedPaths: contract.protectedPaths,
+    approvedCategories: contract.approvedCategories,
+    requiredApprovers: contract.requiredApprovers,
+    expiresAt: contract.expiresAt,
+    state: contract.state,
+    authorizedBy: {
+      accountId: contract.authorizedBy.accountId,
+      at: contract.authorizedBy.at,
+      transitionId: contract.authorizedBy.transitionId,
+      status: contract.authorizedBy.status,
+    },
+    policyPageId: pageId,
+  }));
+
+  const rulesDigest = sha256(canonicalJson({
+    rules,
+    approvedStatus,
+  }));
+
+  const policyDigest = sha256(canonicalJson({
+    contractDigest,
+    rulesDigest,
+    confluencePageId: pageId,
+    confluencePropertyKey: 'scope-sentinel-rules',
+    confluencePropertyId: confluencePropertyId,
+    confluencePropertyVersion: contract.authorizedBy.approvalContractVersion,
+  }));
+
+  // Generate approval ID and create event
+  const approvalId = generateApprovalId(sc);
+  const approvalEvent: ApprovalEvent = {
+    schemaVersion: 1,
+    approvalId,
+    eventType: 'APPROVED',
+    scopeHash: sc,
+    installationId: getInstallationId(),
+    workspaceUuid: address.workspaceUuid,
+    repositoryUuid: address.repositoryUuid,
+    jiraIssueKey: mapping.issueKey,
+    contractDigest,
+    rulesDigest,
+    policyDigest,
+    approverAccountId: context.accountId,
+    approvalTimestamp: deps.now().toISOString(),
+    approvalReference: `APPR-${new Date().toISOString().slice(0,10).replace(/-/g,'')}-${approvalId.slice(0,4)}`,
+    // Explicit Confluence identity binding
+    confluencePageId: pageId,
+    confluencePropertyKey: 'scope-sentinel-rules',
+    confluencePropertyId: confluencePropertyId,
+    confluencePropertyVersion: contract.authorizedBy.approvalContractVersion,
+  };
+
+  // Write approval event (create-only)
+  await deps.store.set(approvalKey(sc, approvalId), approvalEvent, { keyPolicy: 'FAIL_IF_EXISTS' });
+
+  // Write active pointer
+  const ih = issueHash(sc, mapping.issueKey);
+  const pointer: ActivePointer = {
+    schemaVersion: 1,
+    scopeHash: sc,
+    issueHash: ih,
+    jiraIssueKey: mapping.issueKey,
+    status: 'APPROVED',
+    approvalId,
+    policyDigest,
+    pointerRevisionId: crypto.randomUUID(),
+    updatedAt: deps.now().toISOString(),
+    updatedBy: context.accountId,
+  };
+  await deps.store.set(activeKey(sc, ih), pointer, { keyPolicy: 'OVERRIDE' });
+
+  // Verify pointer
+  const verifyRaw = await deps.store.get(activeKey(sc, ih));
+  const verify = verifyRaw as ActivePointer | null;
+  if (!verify || verify.approvalId !== approvalId) {
+    return {
+      state: 'CONFLICT',
+      detail: 'active pointer verification failed after approval',
+      mapping,
+      stage: 'approval',
+    };
+  }
+
+  return {
+    state: 'APPROVED',
+    detail: `policy approved by ${context.accountId} (${approvalEvent.approvalReference})`,
+    mapping,
+    policy: {
+      contractId: mapping.issueKey,
+      ruleCount: rules.length,
+      tierACount: (rules as Array<{ kind: string }>).filter(r => r.kind.startsWith('FORBID') || r.kind.startsWith('PROTECTED') || r.kind === 'DEPENDENCY_RESTRICTION' || r.kind === 'API_CONTRACT_LOCK').length,
+      tierBCount: (rules as Array<{ kind: string }>).filter(r => r.kind.startsWith('REQUIRE') || r.kind === 'APPROVAL_REQUIRED').length,
+      pageVersion: propertyVersion,
+      expiresAt: contract.expiresAt,
+      approvalStatus: {
+        status: 'APPROVED',
+        approvalId,
+        approvalReference: approvalEvent.approvalReference,
+        approvedAt: approvalEvent.approvalTimestamp,
+        policyDigest,
+      },
+    },
+    stage: 'approval',
+  };
+}
+
+/**
+ * Revoke the current approval for the mapped issue.
+ * Requires the caller to be in the trusted approver allowlist.
+ */
+export async function revokeCurrentApproval(
+  context: AdminContext,
+  deps: AdminDeps,
+): Promise<Readiness> {
+  if (context.accountId === undefined) {
+    return {
+      state: 'AUTHORIZATION_DENIED',
+      detail: 'this page must be used by a signed-in account that administers this repository',
+      mapping: null,
+    };
+  }
+
+  const address = addressOf(context);
+  const mapping = await storedMapping(address, deps.store);
+  if (mapping === null) {
+    return {
+      state: 'NOT_CONFIGURED',
+      detail: 'no governance mapping is saved for this repository',
+      mapping: null,
+    };
+  }
+
+  // Check approver authorization
+  const sc = scopeHash({ ...address, installationId: getInstallationId() });
+  const approvers = await deps.store.get(approversKey(sc));
+  if (!approvers || !(approvers as ApproverList).accounts.includes(context.accountId)) {
+    return {
+      state: 'AUTHORIZATION_DENIED',
+      detail: 'this account is not authorized to revoke approvals for this repository',
+      mapping,
+      stage: 'approvers',
+    };
+  }
+
+  const ih = issueHash(sc, mapping.issueKey);
+  const activeRaw = await deps.store.get(activeKey(sc, ih));
+  const active = activeRaw as ActivePointer | null;
+  if (!active || active.status !== 'APPROVED' || !active.approvalId) {
+    return {
+      state: 'INVALID',
+      detail: 'no active approval to revoke',
+      mapping,
+      stage: 'approval',
+    };
+  }
+
+  // Verify the approval event exists
+  const approvalRaw = await deps.store.get(approvalKey(sc, active.approvalId));
+  const approval = approvalRaw as ApprovalEvent | null;
+  if (!approval) {
+    return {
+      state: 'INVALID',
+      detail: 'approval event missing for active pointer',
+      mapping,
+      stage: 'approval',
+    };
+  }
+
+  // Create revocation marker
+  const revocationId = generateApprovalId(sc); // Reuse for unique ID
+  const revocation: RevocationEvent = {
+    schemaVersion: 1,
+    revocationId,
+    eventType: 'REVOKED',
+    approvalId: active.approvalId,
+    scopeHash: sc,
+    revokerAccountId: context.accountId,
+    revocationTimestamp: deps.now().toISOString(),
+    revocationReference: `REVK-${new Date().toISOString().slice(0,10).replace(/-/g,'')}-${revocationId.slice(0,4)}`,
+  };
+  await deps.store.set(revokedKey(sc, active.approvalId), revocation, { keyPolicy: 'FAIL_IF_EXISTS' });
+
+  // Update active pointer to REVOKED
+  const revokedPointer: ActivePointer = {
+    schemaVersion: 1,
+    scopeHash: sc,
+    issueHash: ih,
+    jiraIssueKey: mapping.issueKey,
+    status: 'REVOKED',
+    policyDigest: active.policyDigest ?? '',
+    pointerRevisionId: crypto.randomUUID(),
+    updatedAt: deps.now().toISOString(),
+    updatedBy: context.accountId,
+    revokedAt: deps.now().toISOString(),
+    revokedBy: context.accountId,
+    revokedApprovalId: active.approvalId,
+  };
+  await deps.store.set(activeKey(sc, ih), revokedPointer, { keyPolicy: 'OVERRIDE' });
+
+  // Verify
+  const verifyRaw = await deps.store.get(activeKey(sc, ih));
+  const verify = verifyRaw as ActivePointer | null;
+  if (!verify || verify.status !== 'REVOKED') {
+    return {
+      state: 'CONFLICT',
+      detail: 'active pointer verification failed after revocation',
+      mapping,
+      stage: 'approval',
+    };
+  }
+
+  return {
+    state: 'REVOKED',
+    detail: `approval revoked by ${context.accountId} (${revocation.revocationReference})`,
+    mapping,
+    policy: {
+      contractId: mapping.issueKey,
+      ruleCount: 0,
+      tierACount: 0,
+      tierBCount: 0,
+      pageVersion: 0,
+      expiresAt: '',
+      approvalStatus: {
+        status: 'REVOKED' as const,
+        approvalId: active.approvalId ?? '',
+        revokedAt: revokedPointer.revokedAt!,
+        revokedBy: context.accountId,
+      },
+    },
+    stage: 'approval',
+  };
+}
+
+/**
  * Attaches the repository identity to whatever the service decided. Wrapping rather than threading it
  * through every return keeps the decision functions free of an argument they never branch on.
  */
@@ -382,4 +1071,20 @@ export function withRepository(readiness: Readiness, context: AdminContext): Rea
 }
 
 /** Exported for the key-shape test: two repositories must never share one. */
-export { mappingKey, ISSUE_KEY, PAGE_ID };
+export {
+  mappingKey,
+  ISSUE_KEY,
+  PAGE_ID,
+  scopeHash,
+  issueHash,
+  approvalKey,
+  revokedKey,
+  activeKey,
+  approversKey,
+  getInstallationId,
+  generateApprovalId,
+  type ApproverList,
+  type ApprovalEvent,
+  type RevocationEvent,
+  type ActivePointer,
+};

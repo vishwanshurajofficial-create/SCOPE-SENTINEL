@@ -34,8 +34,10 @@ export interface JiraChangeContract {
    * `status` is the target state the authorising transition moved the issue to. Without it an
    * approval is unverifiable: a transition into *any* status — including a rejection — would satisfy
    * "a status change by the right account".
+   * `approvalContractVersion` pins the contract version at the time of approval. If the contract
+   * version changes after approval, the approval is stale and re-approval is required.
    */
-  authorizedBy: { accountId: string; at: string; transitionId: string; status: string };
+  authorizedBy: { accountId: string; at: string; transitionId: string; status: string; approvalContractVersion: number };
 }
 
 /**
@@ -79,6 +81,10 @@ export function contractBlocker(contract: JiraChangeContract, now: Date): string
   const expiry = Date.parse(contract.expiresAt);
   if (Number.isNaN(expiry)) return `change contract expiry is unparseable (${contract.expiresAt})`;
   if (expiry <= now.getTime()) return `change contract expired at ${contract.expiresAt}`;
+  // The authorizing account must be one of the required approvers.
+  if (!contract.requiredApprovers.includes(contract.authorizedBy.accountId)) {
+    return `change contract authorizedBy account ${contract.authorizedBy.accountId} is not in requiredApprovers`;
+  }
   return null;
 }
 
@@ -127,6 +133,9 @@ export function validateChangeContract(input: unknown): JiraChangeContract {
       `${where}: authorizedBy.status is required — the status the authorising transition moved the issue to`,
     );
   }
+  if (typeof authorizedBy.approvalContractVersion !== 'number' || !Number.isInteger(authorizedBy.approvalContractVersion) || authorizedBy.approvalContractVersion < 1) {
+    throw new Error(`${where}: authorizedBy.approvalContractVersion is required and must be a positive integer`);
+  }
 
   return {
     issueKey: c.issueKey,
@@ -146,6 +155,7 @@ export function validateChangeContract(input: unknown): JiraChangeContract {
       at: authorizedAt,
       transitionId: authorizedBy.transitionId,
       status: authorizedBy.status,
+      approvalContractVersion: authorizedBy.approvalContractVersion as number,
     },
   };
 }

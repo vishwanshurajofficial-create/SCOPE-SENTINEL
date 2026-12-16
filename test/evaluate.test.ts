@@ -7,12 +7,26 @@ import { blockingFindings, isComplete, evaluatePolicy, type ChangedFile } from '
 
 const approval = { approvedBy: 'acct-1', approvedAt: '2026-11-19T00:00:00Z', transitionId: 't-1' };
 
+const contractIdentity = {
+  issueKey: 'ADR-0001',
+  contractVersion: 1,
+  authorizedBy: { accountId: 'acct-1', at: '2026-11-19T00:00:00Z', transitionId: 't-1', status: 'Approved', approvalContractVersion: 1 },
+  authorizedPaths: ['src/**'],
+  protectedPaths: [],
+  approvedCategories: ['feature'],
+  requiredApprovers: ['acct-1'],
+  expiresAt: '2027-01-01T00:00:00.000Z',
+  approvalPropertyVersion: 3,
+  approvalContractVersion: 1,
+};
+
 function policy(rules: unknown[]) {
   const record: ContractRecord = {
     contractId: 'ADR-0001',
-    source: { pageId: 'page-1', version: 1 },
+    source: { pageId: 'page-1', propertyId: 'prop-page-1', version: 1 },
     approval,
     rules,
+    contractIdentity,
   };
   return compile(record);
 }
@@ -30,6 +44,18 @@ test('AC1.2 hash is identical in a separate process', () => {
     import { compile, sha256 } from ${JSON.stringify(fileURLToPath(new URL('../src/core/policy/compile.ts', import.meta.url)))};
     const p = compile({ contractId: 'ADR-0001', source: { pageId: 'page-1', version: 1 },
       approval: { approvedBy: 'acct-1', approvedAt: '2026-11-19T00:00:00Z', transitionId: 't-1' },
+      contractIdentity: {
+        issueKey: 'ADR-0001',
+        contractVersion: 1,
+        authorizedBy: { accountId: 'acct-1', at: '2026-11-19T00:00:00Z', transitionId: 't-1', status: 'Approved', approvalContractVersion: 1 },
+        authorizedPaths: ['src/**'],
+        protectedPaths: [],
+        approvedCategories: ['feature'],
+        requiredApprovers: ['acct-1'],
+        expiresAt: '2027-01-01T00:00:00.000Z',
+        approvalPropertyVersion: 3,
+        approvalContractVersion: 1,
+      },
       rules: [{ kind: 'PROTECTED_PATH', id: 'r', severity: 'BLOCKING', path: 'src/a/**' }] });
     process.stdout.write(p.contentHash);
   `;

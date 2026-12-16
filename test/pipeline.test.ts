@@ -530,7 +530,7 @@ function governanceTransport(rules: unknown[], approvedStatus = 'Approved'): Pol
           version: { number: 9 },
           value: {
             rules,
-            approval: { approvedBy: GOVERNANCE_APPROVER, transitionId: '31', approvedAt: GOVERNANCE_AT },
+            approval: { approvedBy: GOVERNANCE_APPROVER, transitionId: '31', approvedAt: GOVERNANCE_AT, approvalPropertyVersion: 9 },
             approvedStatus,
           },
         },
@@ -566,17 +566,29 @@ const governanceRegistry = (): ConfigStore => {
 };
 
 /** The real source, wired to a fixture transport and registry, behind the `PolicySource` interface. */
-const wiredPolicies = (rules: unknown[], transport = governanceTransport(rules)): PolicySource & { calls: string[] } => ({
+const wiredPolicies = (rules: unknown[], transport = governanceTransport(rules), registry = governanceRegistry()): PolicySource & { calls: string[]; transport: PolicyTransport } => ({
   calls: transport.calls,
-  load: (address) => readPolicy(address, transport, governanceRegistry()),
+  transport,
+  load: (address) => readPolicy(address, transport, registry),
 });
 
 const compliantFacts = async () =>
-  facts({ files: [{ path: 'src/app.ts', text: "import x from 'react';\n" }] });
+  facts({
+    files: [
+      { path: 'src/app.ts', text: "import x from './local-module';\n" },
+      { path: 'src/local-module.ts', text: "export const forbidden = true;\n" },
+    ],
+  });
 
 test('wired: a compliant PR with a proven policy and contract reaches PASS through storage', async () => {
+  const registry = governanceRegistry();
   const store = memoryStore();
-  const result = await check(payload(), deps({ store, policies: wiredPolicies([rule()]), facts: compliantFacts }));
+  store.set(mappingKey({ workspaceUuid: WORKSPACE, repositoryUuid: REPOSITORY }), { issueKey: 'GOV-7', pageId: '524291' });
+  const transport = governanceTransport([rule()]);
+  const policies = wiredPolicies([rule()], transport);
+  const depsWithTransport = deps({ store, policies, facts: compliantFacts, transport: policies.transport });
+  console.log('DEBUG: deps.transport =', depsWithTransport.transport ? 'defined' : 'undefined');
+  const result = await check(payload(), depsWithTransport as any);
   assert.equal(result.reason, 'PASS');
   assert.equal(result.success, true);
   // The chain persisted a real manifest and the stored evidence verifies on a separate load.
@@ -588,14 +600,9 @@ test('wired: a compliant PR with a proven policy and contract reaches PASS throu
 
 test('wired: a governance violation blocks and is persisted as the failing evidence', async () => {
   const store = memoryStore();
-  const result = await check(
-    payload(),
-    deps({
-      store,
-      policies: wiredPolicies([rule({ module: 'react' })]),
-      facts: async () => facts({ files: [{ path: 'src/app.ts', text: "import x from 'react';\n" }] }),
-    }),
-  );
+  const transport = governanceTransport([rule({ module: 'react' })]);
+  const policies = wiredPolicies([rule({ module: 'react' })], transport);
+  const result = await check(payload(), deps({ store, policies, facts: async () => facts({ files: [{ path: 'src/app.ts', text: "import x from 'react';\n" }] }), transport: policies.transport }));
   assert.equal(result.success, false);
   assert.equal(result.reason, 'NOT_PASS');
   assert.match(result.message, /blocking policy violations/);

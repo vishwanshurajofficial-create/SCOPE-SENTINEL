@@ -43,11 +43,25 @@ const SOURCE = 'a'.repeat(40);
 const TARGET = 'b'.repeat(40);
 const subject = { pr: { id: 42, repoFullName: '{repo}', workspace: '{ws}' }, sourceSha: SOURCE };
 
+const contractIdentity = {
+  issueKey: 'ADR-1',
+  contractVersion: 1,
+  authorizedBy: { accountId: 'a', at: '2026-11-01T00:00:00Z', transitionId: 't', status: 'Approved', approvalContractVersion: 1 },
+  authorizedPaths: ['src/**'],
+  protectedPaths: [],
+  approvedCategories: ['feature'],
+  requiredApprovers: ['a'],
+  expiresAt: '2027-01-01T00:00:00.000Z',
+  approvalPropertyVersion: 3,
+  approvalContractVersion: 1,
+};
+
 const record = (): ContractRecord => ({
   contractId: 'ADR-1',
-  source: { pageId: 'p', version: 1 },
+  source: { pageId: 'p', propertyId: 'prop-p', version: 1 },
   approval: { approvedBy: 'a', approvedAt: '2026-11-01T00:00:00Z', transitionId: 't' },
   rules: [{ kind: 'FORBID_IMPORT', id: 'no-db', severity: 'BLOCKING', from: 'src/**', module: '@acme/db' }],
+  contractIdentity,
 });
 
 /** In-memory KVS: missing key is undefined, write replaces, and an oversized value is refused. */
