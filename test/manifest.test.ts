@@ -20,8 +20,6 @@ const scopes: string[] = manifest.permissions.scopes;
 
 test('the scope set is exactly the least-privilege set the code uses', () => {
   assert.deepEqual([...scopes].sort(), [
-    'read:jira-work',
-    'read:page:confluence',
     'read:pullrequest:bitbucket',
     'read:repository:bitbucket',
     'storage:app',
@@ -35,10 +33,11 @@ test('no scope grants write, admin or delete anywhere', () => {
   assert.deepEqual(overreach, []);
 });
 
-test('the Jira and Confluence reads each have the scope their endpoint needs', () => {
-  assert.ok(scopes.includes('read:jira-work'), 'the issue property and changelog are Jira reads');
-  assert.ok(scopes.includes('read:page:confluence'), 'the page property is a Confluence read');
-  // The Bitbucket property scope is gone with the property read: the mapping is in this app's storage.
+test('the Jira and Confluence scopes are no longer declared', () => {
+  // The merge check no longer reads Jira or Confluence inside Forge.
+  // The signed attestation carries the complete policy, verified out of band.
+  assert.ok(!scopes.includes('read:jira-work'), 'no Jira scope needed');
+  assert.ok(!scopes.includes('read:page:confluence'), 'no Confluence scope needed');
   assert.ok(scopes.includes('storage:app'), 'the mapping is stored in KVS');
 });
 
@@ -62,7 +61,8 @@ test('the merge check module and its handler are wired together', () => {
 test('the settings page is declared and its resource stays within the schema limits', () => {
   const [module] = manifest.modules['bitbucket:repoSettingsMenuPage'];
   assert.ok(module, 'the admin page module must exist for mappings to be editable at all');
-  assert.equal(module.render, 'native', 'UI Kit without render: native makes the schema demand a bundle directory');
+  // Custom UI: render key is absent (UI Kit used render: native; Custom UI omits render)
+  assert.ok(!('render' in module), 'Custom UI module must not have render: native');
   // Both limits are enforced by @forge/manifest and were hit for real while writing this.
   assert.ok(module.resource.length <= 23);
   assert.match(module.resource, /^[a-zA-Z0-9-_]+$/);
@@ -79,7 +79,6 @@ test('the settings resolver is a declared function, so forge lint can resolve it
 test('the settings page requests no scope the merge check does not already need', () => {
   // A settings page that asks for more than the app already has is a consent prompt nobody can justify.
   assert.deepEqual([...scopes].sort(), [
-    'read:jira-work', 'read:page:confluence', 'read:pullrequest:bitbucket',
-    'read:repository:bitbucket', 'storage:app',
+    'read:pullrequest:bitbucket', 'read:repository:bitbucket', 'storage:app',
   ].sort());
 });

@@ -10,9 +10,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
-import { createAdminHandlers } from '../src/forge/resolver.ts';
-import type { AdminDeps } from '../src/forge/adminService.ts';
-import { mappingKey } from '../src/forge/configRegistry.ts';
+import { createAdminHandlers } from '../src/forge/resolver';
+import type { AdminDeps } from '../src/forge/adminService';
+import { mappingKey } from '../src/forge/configRegistry';
 
 const page = readFileSync(new URL('../src/frontend/index.jsx', import.meta.url), 'utf8');
 const manifest = parse(readFileSync(new URL('../manifest.yml', import.meta.url), 'utf8'));
@@ -73,9 +73,13 @@ test('the page never claims a policy is verified without a server verdict', () =
 test('the settings module is declared and wired to the resolver and the resource', () => {
   const [module] = manifest.modules['bitbucket:repoSettingsMenuPage'];
   assert.equal(module.resource, 'scope-sentinel-ui');
-  assert.equal(module.render, 'native', 'UI Kit needs render: native, or the schema demands a bundle directory');
+  // Custom UI: render key is absent (UI Kit used render: native; Custom UI omits render)
+  assert.ok(!('render' in module), 'Custom UI module must not have render: native');
   const resource = manifest.resources.find((entry: { key: string }) => entry.key === module.resource);
-  assert.equal(resource.path, 'src/frontend/index.jsx');
+  assert.equal(resource.path, 'static/scope-sentinel-ui/build');
+  // Verify the build artifact exists
+  const buildIndex = readFileSync(new URL('../static/scope-sentinel-ui/build/index.html', import.meta.url), 'utf8');
+  assert.ok(buildIndex.includes('<html'), 'Custom UI build index.html must exist');
   const fn = manifest.modules.function.find((entry: { key: string }) => entry.key === module.resolver.function);
   assert.equal(fn.handler, 'forge/resolver.resolver');
 });

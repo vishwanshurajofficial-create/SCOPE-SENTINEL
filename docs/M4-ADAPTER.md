@@ -15,8 +15,11 @@ payload ──validate──> address ──fetch──> facts ──> change se
                   │                         ├─ diffstat: per-path status, old path on rename
                   │                         └─ source at the source SHA, one read per file
                   │
-                  └─> policy bundle + Jira change contract ──compile──> CompiledPolicy[]
-                                                          └─> contract validity + blocker
+                  ├─> mapping (KVS) ──> policy source: Jira issue property + changelog,
+                  │                                     Confluence rules property + approval claim
+                  │
+                  └─> approval ledger (KVS): approval event, revocation marker, active pointer
+                        ──verify source + ledger──> CompiledPolicy[] + contract validity + blocker
 
 facts + policies + contract ──analyze──> Verdict[] ──deriveDecision──> EvidenceSnapshot
                                               │
@@ -38,6 +41,22 @@ must not be able to fake their way past:
 `deps` in `mergeCheck.ts` exists so tests can inject a fixture transport, a fixture policy source and
 a fixture store. The production values are the module defaults. **No test in this repository is
 evidence of a live Atlassian integration.**
+
+**The production policy read is ledger-required.** `forgePolicySource` uses `readPolicy` /
+`verifyPolicyWithLedger`. The policy is not "the current Jira and Confluence content"; it is that
+content plus a verified approval event and active pointer in this app's KVS, for the exact policy
+digest. An approval claim in the Confluence property makes the source `READY`, but a merge also needs
+the recorded ledger approval. A source-only helper (`verifyPolicySource`) still exists for
+approval/revocation preconditions and tests; it is not the merge path, and a ledger store that is
+absent or unreadable is an explicit refusal, not a fallback to source-only verification. Revocation
+markers are content-addressed and take precedence over a stale APPROVED pointer.
+
+The mapping, allowlist and approval ledger are separate governance records with their own write
+protocol, described in §5 and `docs/M5-SECURITY-REVIEW.md`. Overview's Initial setup panel can save a
+first mapping, add one approver and, after the backend reports the list absent, initialize it with
+that account behind explicit confirmation; full allowlist management and saved-mapping re-pointing
+remain backend-only. Approve and revoke are available in the Approval Ledger screen when the page is
+Forge-hosted.
 
 ## 2. Enforcement trigger
 
@@ -98,7 +117,7 @@ describe the revision being merged.
   file was skipped instead of failing the fetch, so its imports were never examined and the analysis
   could still be `COMPLETE`. It now sets `sourceError` and the analysis is `INCOMPLETE`.
 
-## 5. Storage: two tiers, and why
+## 5. Storage: evidence tiers, plus separate governance records
 
 The single-value shape was measured, not assumed. A snapshot is one KVS value and the documented
 limit is **240 KiB raw** (V26). Measured fixtures (M28):
@@ -167,6 +186,20 @@ check proving what storage actually holds rather than trusting `publish`'s repor
 With 23 chunks a publication costs 24 writes; at V29's 10 KB rounding that is about 370 write units
 of a 4000/minute installation budget. Recorded as U27 rather than adopted unmeasured.
 
+**The governance records are not part of the snapshot protocol above.** The mapping
+(`config.<hash>`), approver allowlist (`approvers.<scopeHash>`) and approval ledger
+(`approval.*`, `revoked.*`, `active.*`) are separate KVS keys with separate readers and writers. They
+are written by separate calls with no transaction, have no WORM guarantee and no plain-key
+compare-and-set. (`@forge/kvs` 2.1.2 does have unconditional plain-key transactions and
+transaction conditions, but the conditions apply only to Custom Entity Store records, which this
+app does not declare.) Approval and revocation events are written `FAIL_IF_EXISTS`; the active
+pointer is `OVERRIDE`. A partial
+event/marker/pointer write is repaired on retry where a known state allows it or fails closed, but the
+writes are not serialized and no general concurrency guarantee is claimed. Allowlist updates use
+authorize → `OVERRIDE` → readback; two concurrent updates can both read revision N, both write N+1 and
+silently lose one change, with readback catching only some later overwrite or storage faults. These
+limits and the residual authorization race are recorded in `docs/M5-SECURITY-REVIEW.md` T10/T11.
+
 ## 6. The decision boundary
 
 `decideMerge({ snapshot, subject, livePolicies, supported, storageError? })` is the only allow/block
@@ -174,6 +207,11 @@ point, and it is pure. Order: `storageError` → `policyError` → `NO_SNAPSHOT`
 subject → stale revision → tampered → policy changed → version changed → incomplete → not PASS →
 blocking findings (a belt-and-braces recount) → allow. A `storageError` from `publish` is passed in
 and short-circuits to a block; a `null` snapshot is `NO_SNAPSHOT`, which also blocks.
+
+`decideMerge` does not read approvals itself. The policy read that feeds it must already have passed
+both source and ledger verification; a missing, malformed, stale or revoked approval becomes a policy
+read error before the decision and blocks. There is no source-only fallback that reaches this
+boundary without a ledger-approved policy.
 
 ## 7. What is deliberately not built
 
@@ -183,12 +221,22 @@ and short-circuits to a block; a `null` snapshot is `NO_SNAPSHOT`, which also bl
   installation: the fixture tests drive the real code, but they are not a live integration test.
 - **Approval identity is enforced; it is not the Bitbucket click.** `participants[].approved` is
   fetched and logged because it is free (same PR call), but it is never read as authorisation. The
-  policy approval and the contract's `authorizedBy` are checked against the Jira changelog
+  policy approval claim and the contract's `authorizedBy` are checked against the Jira changelog
   (`src/core/contract/provenance.ts`): the named transition must exist, have been performed by the
   named account, have changed the issue status, and carry the claimed instant. A Bitbucket UUID as
-  the approver is refused explicitly. What is *not* built is a UI for granting approvals, or a page
-  for writing the repository mapping: `writeMapping` exists and is tested, but its Forge module needs a
-  bundled frontend this repository does not have.
+  the approver is refused explicitly. That source claim is necessary but not sufficient for a merge:
+  the current policy digest must also have a matching approval event and active pointer in the KVS
+  ledger.
+- **The Approval Ledger and a bounded initial-setup panel are built; broader management is not.**
+  The Custom UI in `static/scope-sentinel-ui/build` invokes `approveCurrentPolicy` and
+  `revokeCurrentApproval` from the Approval Ledger and, from Overview's Initial setup panel,
+  `saveConfiguration` (first mapping only), `addApprover`, and — only after `addApprover` reports the
+  list absent — the explicitly confirmed `initializeApprovers` with that one account. The resolver
+  remains the authority, and the panel never approves. There is no saved-mapping re-pointing, no
+  allowlist read, no approver-list view, no removal UI and no in-app recovery of a malformed/v1
+  allowlist; `removeApprover` exists and is tested in the backend but no screen calls it. There is
+  no separate "write mapping" module in this tree: `writeMapping` is the KVS helper used by
+  `saveConfiguration`.
 - **No `on-code-pushed`-specific fast path.** Same code path by design; a separate one would be a
   second thing to keep correct for no measured gain.
 
@@ -228,3 +276,6 @@ import was written first and then deleted once that was verified.
 | Real KVS latency for a 160 KiB value, and whether 4000 units/minute is per app or per install | U28; M30/M31/M36 measure a fixture store, not KVS |
 | Does the 240 KiB limit apply to our JSON or the platform's re-serialisation? | U29; the 160 KiB budget assumes under 33% platform overhead |
 | Can a `publish` read-back double as the merge check's load, halving read cost? | It could, but then `publish`'s report would be the authority on what the merge sees. The second read is the point of the protocol; left as a measured cost, not optimised away |
+| Are the approval event, revocation marker and active pointer written atomically? | No. This app writes them with separate calls. KVS supports `FAIL_IF_EXISTS`/`OVERRIDE` and all-or-nothing plain-key transactions, but transaction conditions apply only to Custom Entity Store records (not configured here), so there is no conditional transaction/CAS across these keys. The reader resolves the three records and repair states are handled or fail closed, but writes are not serialized. See `docs/M5-SECURITY-REVIEW.md` T10/T11 |
+| Can two concurrent allowlist updates lose one change? | Yes. Both can read revision N, write N+1, and read back their own write. Readback catches only a later overwrite or storage fault and can misattribute. Accepted platform limitation; there is no plain-key CAS in `@forge/kvs` 2.1.2 |
+| Does the Custom UI render correctly inside a Forge iframe, and does the resolver context carry the expected keys? | Never rendered under Forge; U34/U35 live checks are still open. Fixture tests do not cover the iframe, resolver context or effective-permission endpoint |

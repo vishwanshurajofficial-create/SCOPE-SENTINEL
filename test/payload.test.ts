@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { validateCheckEvent } from '../src/forge/payload.ts';
+import { validateCheckEvent } from '../src/forge/payload';
 
 const base = {
   workspace: { uuid: '{ws}' },

@@ -9,3 +9,20 @@ out/
 dist/
 
 security-audit-artifacts/
+
+# Local AI agent configurations
+.agents/
+.claude/
+.codex/
+.gemini/
+.kilo/
+.github/skills/
+
+# Local MCP configurations
+.mcp.json
+.vscode/mcp.json
+
+# Generated JavaScript; TypeScript is the canonical source
+src/**/*.js
+test/**/*.js
+static/scope-sentinel-ui/src/**/*.js

@@ -7,7 +7,7 @@
  *    `authorizedBy` came from an attributable transition counts, so `transitionId` is required
  *    for the same reason it is required on a policy approval.
  */
-import { type PathGlob, validateGlob } from '../policy/schema.ts';
+import { type PathGlob, validateGlob } from '../policy/schema';
 
 export type ChangeCategory = 'refactor' | 'feature' | 'dependency' | 'config' | 'migration';
 export const CHANGE_CATEGORIES: readonly ChangeCategory[] = [
@@ -56,6 +56,22 @@ const ISO_8601 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2
 export function requireIsoInstant(value: unknown, where: string): string {
   if (typeof value !== 'string' || !ISO_8601.test(value) || Number.isNaN(Date.parse(value))) {
     throw new Error(`${where}: must be an ISO 8601 timestamp with an explicit zone, got ${JSON.stringify(value)}`);
+  }
+  // V8 rolls out-of-range components over (2026-02-30 becomes 2026-03-02) instead of rejecting
+  // them, so validate the calendar and clock fields explicitly. The zone offset must likewise be a
+  // real offset; an out-of-range hour or minute is not a timezone.
+  const fields = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-](\d{2}):?(\d{2}))$/.exec(value);
+  if (fields === null) {
+    throw new Error(`${where}: must be an ISO 8601 timestamp with an explicit zone, got ${JSON.stringify(value)}`);
+  }
+  const [year, month, day, hour, minute, second] = fields.slice(1, 7).map(Number) as [number, number, number, number, number, number];
+  const calendar = new Date(Date.UTC(year, month - 1, day));
+  const calendarOk = month >= 1 && month <= 12 && day >= 1
+    && calendar.getUTCFullYear() === year && calendar.getUTCMonth() === month - 1 && calendar.getUTCDate() === day;
+  const clockOk = hour <= 23 && minute <= 59 && second <= 59;
+  const zoneOk = fields[7] === undefined || (Number(fields[7]) <= 23 && Number(fields[8]) <= 59);
+  if (!calendarOk || !clockOk || !zoneOk) {
+    throw new Error(`${where}: must be a real ISO 8601 instant with an explicit zone, got ${JSON.stringify(value)}`);
   }
   return value;
 }

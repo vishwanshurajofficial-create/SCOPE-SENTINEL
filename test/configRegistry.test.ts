@@ -16,7 +16,7 @@ import {
   writeMapping,
   type ConfigStore,
   type PolicyAddress,
-} from '../src/forge/configRegistry.ts';
+} from '../src/forge/configRegistry';
 
 const ADDRESS: PolicyAddress = {
   workspaceUuid: '{cc8e193d-7603-4dfd-8771-fcc8960aa0fb}',

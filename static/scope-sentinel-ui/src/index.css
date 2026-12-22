@@ -1,0 +1,241 @@
+/* Locally bundled fonts — no runtime Google Fonts / Material Symbols requests. */
+@import '@fontsource/titillium-web/latin-400.css';
+@import '@fontsource/titillium-web/latin-600.css';
+@import '@fontsource/titillium-web/latin-700.css';
+@import '@fontsource/ubuntu-sans/latin-400.css';
+@import '@fontsource/ubuntu-sans/latin-500.css';
+@import '@fontsource/ubuntu-sans/latin-600.css';
+@import '@fontsource/source-code-pro/latin-400.css';
+@import '@fontsource/source-code-pro/latin-500.css';
+@import '@fontsource/source-code-pro/latin-600.css';
+@import '@fontsource/material-symbols-outlined/400.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* OBSIDIAN SIGNAL — Design System CSS Variables
+   Source: obsidian_signal_design_system.md (Stitch export)
+   All values are locally defined; no remote stylesheets or fonts. */
+:root {
+  /* Canvas & surfaces */
+  --color-canvas: #080A0F;
+  --color-sidebar: #0B0E14;
+  --color-surface: #111722;
+  --color-on-surface: #EDF1F7;
+  --color-surface-elevated: #171E2B;
+  --color-on-surface-elevated: #EDF1F7;
+
+  /* Primary violet accents (controlled edge illumination only) */
+  --color-primary: #9B8CFF;
+  --color-on-primary: #190064;
+  --color-primary-container: #2E158C;
+  --color-on-primary-container: #E5DEFF;
+
+  /* Signal cyan accents */
+  --color-signal-cyan: #72E4F3;
+  --color-on-signal-cyan: #001F23;
+
+  /* Text */
+  --color-text-primary: #EDF1F7;
+  --color-text-secondary: #8491A3;
+
+  /* Borders */
+  --color-outline: #1D2432;
+  --color-outline-bright: #2C3649;
+
+  /* Status — governance states (never decorative) */
+  --color-approved: #3DDC97;
+  --color-on-approved: #002114;
+  --color-approved-container: #0E2921;
+  --color-on-approved-container: #3DDC97;
+
+  --color-pending: #F2B65D;
+  --color-on-pending: #261900;
+  --color-pending-container: #2A2112;
+  --color-on-pending-container: #F2B65D;
+
+  --color-blocked: #FF687C;
+  --color-on-blocked: #3B000D;
+  --color-blocked-container: #2C141D;
+  --color-on-blocked-container: #FF687C;
+
+  --color-incomplete: #8491A3;
+  --color-on-incomplete: #0B0E14;
+  --color-incomplete-container: #181E29;
+  --color-on-incomplete-container: #8491A3;
+
+  /* Typography — font stacks */
+  --font-display: 'Titillium Web', sans-serif;
+  --font-headline: 'Titillium Web', sans-serif;
+  --font-body: 'Ubuntu Sans', sans-serif;
+  --font-label: 'Ubuntu Sans', sans-serif;
+  --font-mono: 'Source Code Pro', monospace;
+
+  /* Spacing */
+  --space-gutter-xs: 4px;
+  --space-gutter-sm: 8px;
+  --space-gutter-md: 12px;
+  --space-gutter-lg: 16px;
+  --space-gutter-xl: 24px;
+  --space-section: 32px;
+  --space-page-margin: 24px;
+
+  /* Border radius */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-default: 8px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
+  --radius-full: 9999px;
+
+  /* Motion */
+  --duration-state-change: 120ms;
+  --duration-node-hover: 180ms;
+  --duration-surface-enter: 240ms;
+  --easing-state-change: cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* Typography scale */
+.text-display-lg { font-family: var(--font-display); font-size: 36px; line-height: 42px; font-weight: 600; letter-spacing: -0.5px; }
+.text-headline-lg { font-family: var(--font-headline); font-size: 24px; line-height: 30px; font-weight: 600; letter-spacing: -0.25px; }
+.text-headline-md { font-family: var(--font-headline); font-size: 18px; line-height: 24px; font-weight: 600; letter-spacing: -0.15px; }
+.text-headline-sm { font-family: var(--font-headline); font-size: 15px; line-height: 20px; font-weight: 600; letter-spacing: 0px; }
+.text-body-md { font-family: var(--font-body); font-size: 14px; line-height: 20px; font-weight: 400; letter-spacing: 0px; }
+.text-body-sm { font-family: var(--font-body); font-size: 13px; line-height: 18px; font-weight: 400; letter-spacing: 0px; }
+.text-label-lg { font-family: var(--font-label); font-size: 13px; line-height: 18px; font-weight: 500; letter-spacing: 0.1px; }
+.text-label-md { font-family: var(--font-label); font-size: 12px; line-height: 16px; font-weight: 500; letter-spacing: 0.2px; }
+.text-label-sm { font-family: var(--font-label); font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.6px; }
+.text-mono-md { font-family: var(--font-mono); font-size: 13px; line-height: 18px; font-weight: 500; letter-spacing: 0px; }
+.text-mono-sm { font-family: var(--font-mono); font-size: 12px; line-height: 16px; font-weight: 400; letter-spacing: 0px; }
+.text-mono-xs { font-family: var(--font-mono); font-size: 11px; line-height: 14px; font-weight: 500; letter-spacing: 0.2px; }
+
+/* Color utilities */
+.text-primary { color: var(--color-text-primary); }
+.text-secondary { color: var(--color-text-secondary); }
+.text-primary-violet { color: var(--color-primary); }
+.text-signal-cyan { color: var(--color-signal-cyan); }
+.text-approved { color: var(--color-approved); }
+.text-pending { color: var(--color-pending); }
+.text-blocked { color: var(--color-blocked); }
+.text-incomplete { color: var(--color-incomplete); }
+
+.bg-canvas { background-color: var(--color-canvas); }
+.bg-sidebar { background-color: var(--color-sidebar); }
+.bg-surface { background-color: var(--color-surface); }
+.bg-surface-elevated { background-color: var(--color-surface-elevated); }
+.bg-primary { background-color: var(--color-primary); }
+.bg-signal-cyan { background-color: var(--color-signal-cyan); }
+.bg-approved { background-color: var(--color-approved); }
+.bg-pending { background-color: var(--color-pending); }
+.bg-blocked { background-color: var(--color-blocked); }
+.bg-incomplete { background-color: var(--color-incomplete); }
+.bg-primary-container { background-color: var(--color-primary-container); }
+.bg-approved-container { background-color: var(--color-approved-container); }
+.bg-pending-container { background-color: var(--color-pending-container); }
+.bg-blocked-container { background-color: var(--color-blocked-container); }
+.bg-incomplete-container { background-color: var(--color-incomplete-container); }
+
+.border-outline { border-color: var(--color-outline); }
+.border-outline-bright { border-color: var(--color-outline-bright); }
+
+/* Layout */
+.sidebar { width: 216px; }
+.page-margin { padding: var(--space-page-margin); }
+.section { padding: var(--space-section); }
+
+/* Rounded */
+.rounded-xs { border-radius: var(--radius-xs); }
+.rounded-sm { border-radius: var(--radius-sm); }
+.rounded { border-radius: var(--radius-default); }
+.rounded-md { border-radius: var(--radius-md); }
+.rounded-lg { border-radius: var(--radius-lg); }
+
+/* Machined surface highlight */
+.surface-machined {
+  box-shadow: inset 0 1px 0 rgba(205, 220, 245, 0.05);
+}
+
+/* Approval-ledger only: active-element highlight (source: ledger export <style>) */
+.surface-active-highlight {
+  box-shadow: inset 0 1px 0 rgba(61, 220, 151, 0.25);
+}
+
+/* Spatial engine stage gradient (source: command-center export <style>) */
+.engine-stage {
+  background:
+    radial-gradient(ellipse 68% 60% at 48% 52%, rgba(155, 140, 255, 0.07) 0%, rgba(114, 228, 243, 0.03) 42%, transparent 72%),
+    linear-gradient(180deg, #0C1018 0%, #080A0F 100%);
+}
+
+/* Material Symbols — icon sizing block copied verbatim from the exports */
+.material-symbols-outlined,
+.material-symbols-rounded,
+.material-symbols-sharp,
+.material-icons {
+  font-family: 'Material Symbols Outlined';
+  font-weight: 400;
+  font-style: normal;
+  font-size: inherit;
+  letter-spacing: normal;
+  text-transform: none;
+  -webkit-font-feature-settings: 'liga';
+  -webkit-font-smoothing: antialiased;
+  font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  line-height: 1 !important;
+  box-sizing: content-box;
+  overflow: hidden;
+  white-space: nowrap;
+  direction: ltr;
+  vertical-align: middle;
+}
+
+[hidden] { display: none !important; }
+
+/* Base body — matches export <body class="bg-canvas text-text-primary ..."> */
+body {
+  background-color: var(--color-canvas);
+  color: var(--color-text-primary);
+  font-family: var(--font-body);
+  font-size: 14px;
+  line-height: 20px;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Transitions */
+.transition-state { transition: all var(--duration-state-change) var(--easing-state-change); }
+.transition-node-hover { transition: all var(--duration-node-hover) var(--easing-state-change); }
+
+/* Utility: hide visually but keep accessible */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border-width: 0;
+}
+
+/* Reduced motion: stop decorative animation and transitions everywhere,
+   including third-party/utility classes and the 3D stage. Status changes
+   remain readable without motion. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .transition-state,
+  .transition-node-hover {
+    transition: none !important;
+  }
+}

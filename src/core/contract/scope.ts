@@ -6,8 +6,8 @@
  * it is also authorised, because protection is the narrower promise and must win (M1 precedence).
  */
 import { matchesGlob } from 'node:path';
-import type { JiraChangeContract } from '../contract/changeContract.ts';
-import type { Verdict } from '../policy/evaluate.ts';
+import type { JiraChangeContract } from '../contract/changeContract';
+import type { Verdict } from '../policy/evaluate';
 
 export type ScopeStatus = 'VERIFIED' | 'VIOLATION' | 'INCOMPLETE' | 'UNRESOLVED';
 

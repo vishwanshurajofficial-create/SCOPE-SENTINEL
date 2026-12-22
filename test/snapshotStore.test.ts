@@ -20,7 +20,7 @@ import {
   quotaUnits,
   storeKey,
   type SnapshotStore,
-} from '../src/forge/snapshotStore.ts';
+} from '../src/forge/snapshotStore';
 import {
   REPRESENTATIVE_LIMIT,
   chunkVerdicts,
@@ -33,11 +33,11 @@ import {
   verdictStats,
   worstCaseBytes,
   type VerdictChunk,
-} from '../src/core/evidence/manifest.ts';
-import { buildSnapshot, type EvidenceSnapshot } from '../src/core/evidence/snapshot.ts';
-import { compile, type ContractRecord } from '../src/core/policy/compile.ts';
-import { deriveDecision } from '../src/core/decide.ts';
-import { blockingFindings, isComplete, type Verdict } from '../src/core/policy/evaluate.ts';
+} from '../src/core/evidence/manifest';
+import { buildSnapshot, type EvidenceSnapshot } from '../src/core/evidence/snapshot';
+import { compile, type ContractRecord } from '../src/core/policy/compile';
+import { deriveDecision } from '../src/core/decide';
+import { blockingFindings, isComplete, type Verdict } from '../src/core/policy/evaluate';
 
 const SOURCE = 'a'.repeat(40);
 const TARGET = 'b'.repeat(40);

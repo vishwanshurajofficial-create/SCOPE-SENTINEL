@@ -5,7 +5,7 @@
  * semantics and a semantic edit cannot hide behind an unchanged page version.
  */
 import { createHash } from 'node:crypto';
-import { type Rule, tierOf, validateRule } from './schema.ts';
+import { type Rule, tierOf, validateRule } from './schema';
 
 export const COMPILER_VERSION = '1.0.0';
 

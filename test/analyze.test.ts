@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzeSource } from '../src/core/analyze/imports.ts';
+import { analyzeSource } from '../src/core/analyze/imports';
 import {
   contractBlocker,
   validateChangeContract,
   type JiraChangeContract,
-} from '../src/core/contract/changeContract.ts';
-import { checkScope, scopeIsComplete, scopeViolations } from '../src/core/contract/scope.ts';
+} from '../src/core/contract/changeContract';
+import { checkScope, scopeIsComplete, scopeViolations } from '../src/core/contract/scope';
 
 const specifiers = (text: string) => analyzeSource('a.ts', text).imports?.map((i) => i.specifier);
 

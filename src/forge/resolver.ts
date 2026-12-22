@@ -39,9 +39,9 @@ import {
   type AdminDeps,
   type Authorization,
   type Readiness,
-} from './adminService.ts';
-import { forgeConfigStore } from './configRegistry.ts';
-import { forgePolicyTransport } from './policySource.ts';
+} from './adminService';
+import { forgeConfigStore } from './configRegistry';
+import { forgePolicyTransport } from './policySource';
 
 /** A caller's effective permission on one repository, as Bitbucket reports it. */
 export interface RepoPermission {
@@ -258,8 +258,9 @@ export function adminDeps(overrides: Partial<AdminDeps> = {}): AdminDeps {
 export type AdminRequest<Payload = unknown> = { payload?: Payload; context?: unknown };
 
 /**
- * The resolver. Three functions, each of which re-derives the repository from context rather than
- * trusting anything in `payload` other than the two field values being proposed.
+ * The resolver's nine handlers. Each re-derives the repository from context rather than trusting
+ * anything in `payload` beyond the explicit field values each handler validates (mapping ids, or an
+ * approver account id). Approval and revocation requests take no payload.
  */
 export function createAdminHandlers(deps: AdminDeps = adminDeps()) {
   return {
@@ -297,8 +298,13 @@ export function createAdminHandlers(deps: AdminDeps = adminDeps()) {
     },
     initializeApprovers: async (request: AdminRequest<{ accounts?: unknown }>): Promise<Readiness> => {
       const context = contextOf(request.context);
-      const accounts = Array.isArray(request.payload?.accounts) ? request.payload.accounts.filter((a): a is string => typeof a === 'string') : [];
-      return withRepository(await initializeApprovers(context, accounts, deps), context);
+      // Pass the payload list through intact. Filtering non-strings here would turn a mixed
+      // [validId, 123] request into a successful one-entry initialization instead of a rejection.
+      const accounts = request.payload?.accounts;
+      return withRepository(
+        await initializeApprovers(context, Array.isArray(accounts) ? accounts : [], deps),
+        context,
+      );
     },
     addApprover: async (request: AdminRequest<{ accountId?: unknown }>): Promise<Readiness> => {
       const context = contextOf(request.context);
@@ -323,7 +329,7 @@ export function createAdminHandlers(deps: AdminDeps = adminDeps()) {
 
 /** Forge resolver entrypoint: bitbucket:repoSettingsMenuPage -> src/forge/resolver.resolver */
 const handlers = createAdminHandlers();
-export const resolver = new Resolver()
+const resolverInstance = new Resolver()
   .define('getConfiguration', handlers.getConfiguration)
   .define('validateConfiguration', handlers.validateConfiguration)
   .define('saveConfiguration', handlers.saveConfiguration)
@@ -333,5 +339,12 @@ export const resolver = new Resolver()
   .define('removeApprover', handlers.removeApprover)
   .define('approveCurrentPolicy', handlers.approveCurrentPolicy)
   .define('revokeCurrentApproval', handlers.revokeCurrentApproval);
+
+/**
+ * Export the dispatch function from `getDefinitions()`, not the `Resolver` instance.
+ * Forge's runtime calls the exported handler directly with invoke requests.
+ * `getDefinitions()` binds `this` to the resolver instance via a lexically captured arrow function.
+ */
+export const resolver = resolverInstance.getDefinitions();
 
 export { readinessOf };

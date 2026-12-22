@@ -19,8 +19,8 @@
  *    consistent forgery. The id only makes an *inconsistent* edit detectable. Real protection is
  *    the merge check recomputing `inputsHash` from live policy, which a forger cannot predict.
  */
-import { type CompiledPolicy, canonicalJson, inputsHash, sha256 } from '../policy/compile.ts';
-import type { Verdict } from '../policy/evaluate.ts';
+import { type CompiledPolicy, canonicalJson, inputsHash, sha256 } from '../policy/compile';
+import type { Verdict } from '../policy/evaluate';
 
 export const ANALYZER_VERSION = '1.0.0';
 /** Bumped when the hashed field set changes: old snapshots must not verify under a new scheme. */

@@ -5,8 +5,8 @@ import {
   compile,
   inputsHash,
   type ContractRecord,
-} from '../src/core/policy/compile.ts';
-import { RULE_KINDS, tierOf, validateGlob } from '../src/core/policy/schema.ts';
+} from '../src/core/policy/compile';
+import { RULE_KINDS, tierOf, validateGlob } from '../src/core/policy/schema';
 
 const approval = { approvedBy: 'acct-1', approvedAt: '2026-11-19T00:00:00Z', transitionId: 't-1' };
 

@@ -1,0 +1,33 @@
+{
+  "name": "scope-sentinel-ui",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "VITE_BUILD_TARGET=local vite",
+    "build": "tsc --noEmit && vite build",
+    "build:forge": "VITE_BUILD_TARGET=forge tsc --noEmit && VITE_BUILD_TARGET=forge vite build",
+    "preview": "VITE_BUILD_TARGET=local vite preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "three": "^0.176.0"
+  },
+  "devDependencies": {
+    "@fontsource/material-symbols-outlined": "^5.3.13",
+    "@fontsource/source-code-pro": "^5.3.2",
+    "@fontsource/titillium-web": "^5.3.1",
+    "@fontsource/ubuntu-sans": "^5.3.1",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@types/three": "^0.176.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.7.1",
+    "postcss": "^8.5.35",
+    "tailwindcss": "^3.4.19",
+    "typescript": "^5.9.3",
+    "vite": "^6.0.7"
+  }
+}

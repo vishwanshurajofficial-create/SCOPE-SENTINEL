@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { compile, type CompiledPolicy } from '../src/core/policy/compile.ts';
-import type { Verdict } from '../src/core/policy/evaluate.ts';
+import { compile, type CompiledPolicy } from '../src/core/policy/compile';
+import type { Verdict } from '../src/core/policy/evaluate';
 import {
   ANALYZER_VERSION,
   SNAPSHOT_VERSION,
@@ -11,8 +11,8 @@ import {
   verifySnapshot,
   type EvidenceSnapshot,
   type SnapshotInput,
-} from '../src/core/evidence/snapshot.ts';
-import { decideMerge, deriveDecision, type DecisionInput } from '../src/core/decide.ts';
+} from '../src/core/evidence/snapshot';
+import { decideMerge, deriveDecision, type DecisionInput } from '../src/core/decide';
 
 const approval = { approvedBy: 'acct-1', approvedAt: '2026-11-19T00:00:00Z', transitionId: 't-1' };
 const PR = { id: 7, repoFullName: 'acme/shop', workspace: 'acme' };

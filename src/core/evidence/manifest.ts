@@ -18,10 +18,10 @@
  * Pure: no I/O, no clock, no platform import. The byte budget is a parameter, because "how big is
  * too big" is a storage decision, not an evidence decision.
  */
-import { canonicalJson, sha256 } from '../policy/compile.ts';
-import { isBlockingVerdict, type Verdict } from '../policy/evaluate.ts';
-import type { Severity } from '../policy/schema.ts';
-import type { EvidenceSnapshot } from './snapshot.ts';
+import { canonicalJson, sha256 } from '../policy/compile';
+import { isBlockingVerdict, type Verdict } from '../policy/evaluate';
+import type { Severity } from '../policy/schema';
+import type { EvidenceSnapshot } from './snapshot';
 
 export const MANIFEST_VERSION = '1.0.0';
 export const CHUNK_VERSION = '1.0.0';

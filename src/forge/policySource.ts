@@ -27,22 +27,27 @@
  * been doc-verified in this environment (no network) — see docs/verification-deployment.md.
  */
 import { requestConfluence, requestJira, route, type Response, type Route } from '@forge/api';
-import { validateChangeContract, type JiraChangeContract } from '../core/contract/changeContract.ts';
-import { transitionBlocker, type StatusChange } from '../core/contract/provenance.ts';
-import type { ContractRecord } from '../core/policy/compile.ts';
-import { readMapping, type ConfigStore, type Mapping, type PolicyAddress } from './configRegistry.ts';
+import { validateChangeContract, type JiraChangeContract } from '../core/contract/changeContract';
+import { transitionBlocker, type StatusChange } from '../core/contract/provenance';
+import type { ContractRecord } from '../core/policy/compile';
 import {
-  scopeHash,
-  issueHash,
-  approvalKey,
-  revokedKey,
-  activeKey,
-  getInstallationId,
-  type ApprovalEvent,
-  type ActivePointer,
-} from './configRegistry.ts';
+  readMapping,
+  forgeConfigStore,
+  type ConfigStore,
+  type Mapping,
+  type PolicyAddress,
+} from './configRegistry';
+import {
+  computePolicyDigests,
+  ledgerIdentity,
+  resolveApprovalLedger,
+  type LedgerIdentity,
+  type LedgerVerification,
+  type PolicyDigests,
+  type SourceBinding,
+} from './approvalLedger';
 
-export type { PolicyAddress } from './configRegistry.ts';
+export type { PolicyAddress } from './configRegistry';
 
 export {
   readStatusChanges,
@@ -67,6 +72,41 @@ export interface PolicyRead {
    * INCOMPLETE, contradictory evidence is INVALID).
    */
   stage?: 'mapping' | 'changelog' | 'contract' | 'contract-absent' | 'rules' | 'approval';
+  /** What the ledger said, when a store was available. Never used as a substitute for re-verification. */
+  ledger?: LedgerVerification;
+}
+
+/** Everything source-level verification established, exposed for the approval writer. */
+export interface PolicySourceEvidence {
+  mapping: Mapping;
+  identity: LedgerIdentity;
+  contract: JiraChangeContract;
+  rules: readonly unknown[];
+  approval: {
+    accountId: string;
+    transitionId: string;
+    at: string;
+    approvalPropertyVersion: number;
+  };
+  approvedStatus: string;
+  source: SourceBinding;
+  digests: PolicyDigests;
+  record: ContractRecord;
+}
+
+export interface SourceVerification {
+  read: PolicyRead;
+  /** Null when the contract is absent or source verification was refused. */
+  evidence: PolicySourceEvidence | null;
+  identity: LedgerIdentity;
+}
+
+export interface LedgerVerificationResult {
+  read: PolicyRead;
+  ledger: LedgerVerification | null;
+  evidence: PolicySourceEvidence | null;
+  identity: LedgerIdentity;
+  mapping: Mapping;
 }
 
 export interface PolicySource {
@@ -274,46 +314,43 @@ async function readRules(
 }
 
 /**
- * Verify a specific mapping. The transport is injected so tests drive the real code against fixtures,
- * and so the admin page reuses *this* verification rather than a second, weaker copy of it.
+ * Verify the source artifacts for a mapping without consulting the approval ledger.
  *
- * The mapping is a parameter here because a proposed (unsaved) mapping must be checkable: validating
- * a configuration and then saving it are two acts, and the page must not have to save in order to tell
- * an administrator whether saving would help.
+ * This is deliberately named "source": it proves the Jira contract against the changelog, the
+ * Confluence rules/approval against the changelog, the cross-system bindings, the actual Confluence
+ * property version and the current issue status. It does NOT prove that this application recorded an
+ * approval. Only `verifyPolicyWithLedger` / `readPolicy` may be used where an approval is required to
+ * pass. `approveCurrentPolicy` uses this function to establish the content for a first approval, and
+ * only after separately checking that no conflicting/revoked ledger record exists.
+ *
+ * `address` is required because scope hashes and policy digests bind installation/workspace/repo.
  */
-/**
- * Verify a specific mapping. The transport is injected so tests drive the real code against fixtures,
- * and so the admin page reuses *this* verification rather than a second, weaker copy of it.
- *
- * The mapping is a parameter here because a proposed (unsaved) mapping must be checkable: validating
- * a configuration and then saving it are two acts, and the page must not have to save in order to tell
- * an administrator whether saving would help.
- *
- * When `store`, `workspaceUuid` and `repositoryUuid` are all provided, the approval ledger is also
- * checked. Without them (as during first-time approval creation), only the source-level validation
- * runs: contract, changelog provenance, Confluence rules, cross-system consistency, current issue
- * status. This is what `approveCurrentPolicy` uses so that the first approval can be created without
- * a pre-existing ledger.
- */
-export async function verifyPolicy(
+export async function verifyPolicySource(
   mapping: Mapping,
   transport: PolicyTransport = forgePolicyTransport,
-  store?: ConfigStore,
-  workspaceUuid?: string,
-  repositoryUuid?: string,
-): Promise<PolicyRead> {
+  address: PolicyAddress,
+): Promise<SourceVerification> {
+  const identity = ledgerIdentity(address, mapping);
   let stage: PolicyRead['stage'] = 'changelog';
   try {
     const { statusChanges, changelogIds } = await readStatusChanges(mapping.issueKey, transport);
 
     let contract: JiraChangeContract | null = null;
     let contractBlocker: string | null = null;
-    let pageId = mapping.pageId;
+    let contractPageId: string | null = null;
     stage = 'contract';
     try {
       const read = await readContract(mapping.issueKey, transport);
       contract = read.contract;
-      pageId = read.pageId;
+      contractPageId = read.pageId;
+      // The mapping is this app's configuration and the contract is the human-authored claim. Both
+      // must name the same issue and page: neither silently overrides the other.
+      if (contract.issueKey !== mapping.issueKey) {
+        return { read: refused(`mapping issue key (${mapping.issueKey}) does not match the contract issue key (${contract.issueKey})`, 'mapping'), evidence: null, identity };
+      }
+      if (contractPageId !== mapping.pageId) {
+        return { read: refused(`mapping page id (${mapping.pageId}) does not match the contract policy page id (${contractPageId})`, 'mapping'), evidence: null, identity };
+      }
       // Provenance only. Expiry is decided by the caller with its injected clock: this layer has no
       // clock, and two clocks for one decision is how a test and production disagree.
       contractBlocker = transitionBlocker(
@@ -333,118 +370,153 @@ export async function verifyPolicy(
       // and leaving the blocker null is what lets the admin page say INCOMPLETE rather than INVALID.
       stage = status === 404 ? 'contract-absent' : 'contract';
       if (status !== 404) {
-        contractBlocker = `change contract could not be read: ${error instanceof Error ? error.message : 'unknown'}`;
+        // The property is there but unusable (or the read failed). That is an invalid source, not
+        // hollow setup: returning a contract-absent record here would hide the fault behind
+        // "no contract yet" and could let a later retry treat it as acceptable.
+        const detail = `change contract could not be read: ${error instanceof Error ? error.message : 'unknown'}`;
+        return { read: { ...refused(detail, 'contract'), contractBlocker: detail }, evidence: null, identity };
       }
     }
 
     stage = 'rules';
-    const { rules, approval, approvedStatus, propertyVersion, propertyId } = await readRules(pageId, transport);
+    const { rules, approval, approvedStatus, propertyVersion, propertyId } = await readRules(mapping.pageId, transport);
+    if (propertyId.length === 0) {
+      return { read: refused('the governance page property response carries no property id', 'rules'), evidence: null, identity };
+    }
     // Read the claim once. A missing approver, transition or time is unproven, and the reason names
     // which field, rather than blaming the changelog for all three.
     const claim = {
       accountId: text(approval.approvedBy) ?? '',
       transitionId: text(approval.transitionId) ?? '',
       at: text(approval.approvedAt) ?? '',
-      // Version pins: the Confluence property version at approval time, and the Jira contract
-      // version at approval time. If either changes after approval, the approval is stale.
+      // The mutable claim's pinned property version is checked against the actual response version
+      // below. The claim alone is never proof that the content is the approved content.
       approvalPropertyVersion: Number(approval.approvalPropertyVersion ?? NaN),
     };
     const approvalBlocker = transitionBlocker(claim, statusChanges, changelogIds, approvedStatus);
     if (approvalBlocker !== null) {
       return {
-        records: [],
-        contract,
-        contractBlocker,
-        error: `policy approval is not proven: ${approvalBlocker}`,
-        stage: 'approval',
+        read: {
+          records: [],
+          contract,
+          contractBlocker,
+          error: `policy approval is not proven: ${approvalBlocker}`,
+          stage: 'approval',
+        },
+        evidence: null,
+        identity,
       };
     }
-    // The approval's property version pin must be a valid positive integer.
     if (!Number.isInteger(claim.approvalPropertyVersion) || claim.approvalPropertyVersion < 1) {
-      return refused(
-        'the governance page approval.approvalPropertyVersion is required and must be a positive integer',
-        'approval',
-      );
+      return { read: refused('the governance page approval.approvalPropertyVersion is required and must be a positive integer', 'approval'), evidence: null, identity };
     }
-    // The Confluence property version must match the version pinned at approval time.
-    // If the property was edited after approval, the version will have incremented.
+    // The actual Confluence property version must equal the version pinned at approval time. The
+    // version response is independent evidence from the mutable approval claim, so both are bound in
+    // the digest and a source edit between approval and verification cannot pass.
     if (propertyVersion !== claim.approvalPropertyVersion) {
-      return refused(
-        `Confluence page property version (${propertyVersion}) does not match approvalPropertyVersion (${claim.approvalPropertyVersion}); the page was edited after approval — re-approval required`,
-        'approval',
-      );
+      return {
+        read: refused(
+          `Confluence page property version (${propertyVersion}) does not match approvalPropertyVersion (${claim.approvalPropertyVersion}); the page was edited after approval — re-approval required`,
+          'approval',
+        ),
+        evidence: null,
+        identity,
+      };
     }
 
-    // Cross-system approval consistency and current status checks only apply when contract exists.
+    // Cross-system approval consistency and current status checks only apply when a contract exists.
     if (contract !== null) {
       const jiraAuth = contract.authorizedBy;
       if (jiraAuth.accountId !== claim.accountId) {
-        return refused(
-          `cross-system mismatch: Jira contract authorizedBy.accountId (${jiraAuth.accountId}) != Confluence approval.approvedBy (${claim.accountId})`,
-          'approval',
-        );
+        return {
+          read: refused(
+            `cross-system mismatch: Jira contract authorizedBy.accountId (${jiraAuth.accountId}) != Confluence approval.approvedBy (${claim.accountId})`,
+            'approval',
+          ),
+          evidence: null,
+          identity,
+        };
       }
       if (jiraAuth.at !== claim.at) {
-        return refused(
-          `cross-system mismatch: Jira contract authorizedBy.at (${jiraAuth.at}) != Confluence approval.approvedAt (${claim.at})`,
-          'approval',
-        );
+        return {
+          read: refused(
+            `cross-system mismatch: Jira contract authorizedBy.at (${jiraAuth.at}) != Confluence approval.approvedAt (${claim.at})`,
+            'approval',
+          ),
+          evidence: null,
+          identity,
+        };
       }
       if (jiraAuth.transitionId !== claim.transitionId) {
-        return refused(
-          `cross-system mismatch: Jira contract authorizedBy.transitionId (${jiraAuth.transitionId}) != Confluence approval.transitionId (${claim.transitionId})`,
-          'approval',
-        );
+        return {
+          read: refused(
+            `cross-system mismatch: Jira contract authorizedBy.transitionId (${jiraAuth.transitionId}) != Confluence approval.transitionId (${claim.transitionId})`,
+            'approval',
+          ),
+          evidence: null,
+          identity,
+        };
       }
       if (jiraAuth.status !== approvedStatus) {
-        return refused(
-          `cross-system mismatch: Jira contract authorizedBy.status (${jiraAuth.status}) != Confluence approvedStatus (${approvedStatus})`,
-          'approval',
-        );
+        return {
+          read: refused(
+            `cross-system mismatch: Jira contract authorizedBy.status (${jiraAuth.status}) != Confluence approvedStatus (${approvedStatus})`,
+            'approval',
+          ),
+          evidence: null,
+          identity,
+        };
       }
       // Jira contract version pin: the contract version at approval time must match the current
-      // contract version. If the contract was edited after approval, the version will have incremented.
+      // contract version. The contract version and the approval-contract version are separate
+      // fields; both are bound independently into the policy digest.
       const approvalContractVersion = jiraAuth.approvalContractVersion;
       if (typeof approvalContractVersion !== 'number' || !Number.isInteger(approvalContractVersion) || approvalContractVersion < 1) {
-        return refused(
-          'Jira contract authorizedBy.approvalContractVersion is required and must be a positive integer',
-          'contract',
-        );
+        return {
+          read: refused('Jira contract authorizedBy.approvalContractVersion is required and must be a positive integer', 'contract'),
+          evidence: null,
+          identity,
+        };
       }
       if (contract.version !== approvalContractVersion) {
-        return refused(
-          `Jira contract version (${contract.version}) does not match approvalContractVersion (${approvalContractVersion}); the contract was edited after approval — re-approval required`,
-          'contract',
-        );
+        return {
+          read: refused(
+            `Jira contract version (${contract.version}) does not match approvalContractVersion (${approvalContractVersion}); the contract was edited after approval — re-approval required`,
+            'contract',
+          ),
+          evidence: null,
+          identity,
+        };
       }
 
-      // Current issue status must match the approved status.
-      // If the issue has been moved away from the approved status (rejected, reopened, etc.),
-      // the historical approval is no longer valid.
+      // Current issue status must match the approved status. If the issue has been moved away from
+      // the approved status (rejected, reopened, etc.), the historical approval is no longer valid.
       const currentStatus = await readCurrentIssueStatus(mapping.issueKey, transport);
       if (currentStatus === null) {
-        return refused('could not read current Jira issue status', 'contract');
+        return { read: refused('could not read current Jira issue status', 'contract'), evidence: null, identity };
       }
       if (currentStatus !== approvedStatus) {
-        return refused(
-          `current Jira issue status (${currentStatus}) does not match approved status (${approvedStatus}); approval is stale`,
-          'contract',
-        );
+        return {
+          read: refused(
+            `current Jira issue status (${currentStatus}) does not match approved status (${approvedStatus}); approval is stale`,
+            'contract',
+          ),
+          evidence: null,
+          identity,
+        };
       }
 
       // The approval must correspond to the latest status transition to the approved status.
-      // Find the latest status change to the approved status by the claimed account.
       const relevantChanges = statusChanges.filter(
         (c) => c.accountId === claim.accountId && c.toStatus === approvedStatus,
       );
       if (relevantChanges.length === 0) {
-        return refused(
-          `no status change by ${claim.accountId} to approved status ${approvedStatus} found in changelog`,
-          'approval',
-        );
+        return {
+          read: refused(`no status change by ${claim.accountId} to approved status ${approvedStatus} found in changelog`, 'approval'),
+          evidence: null,
+          identity,
+        };
       }
-      // Check if there's a later status change by ANY account that moved the issue away from approvedStatus.
-      // If so, the approval is stale.
       const latestApprovedChange = relevantChanges.reduce((latest, c) =>
         Date.parse(c.at) > Date.parse(latest.at) ? c : latest,
       );
@@ -453,145 +525,191 @@ export async function verifyPolicy(
       );
       if (laterChanges.length > 0) {
         const firstLater = laterChanges[0]!;
-        return refused(
-          `issue status changed after the approval (latest change: ${firstLater.toStatus} by ${firstLater.accountId} at ${firstLater.at}); approval is stale`,
-          'approval',
-        );
+        return {
+          read: refused(
+            `issue status changed after the approval (latest change: ${firstLater.toStatus} by ${firstLater.accountId} at ${firstLater.at}); approval is stale`,
+            'approval',
+          ),
+          evidence: null,
+          identity,
+        };
       }
     }
 
+    const source: SourceBinding = { pageId: mapping.pageId, propertyKey: RULES_PROPERTY, propertyId, propertyVersion };
     const baseRecord = {
       contractId: mapping.issueKey,
-      source: { pageId, propertyId, version: propertyVersion },
+      source: { pageId: mapping.pageId, propertyId, version: propertyVersion },
       // The proven claim, verbatim: nothing is re-read, so the record cannot disagree with it.
       approval: { approvedBy: claim.accountId, approvedAt: claim.at, transitionId: claim.transitionId },
       rules,
     } as const;
     const record: ContractRecord = contract !== null
-      ? { ...baseRecord, contractIdentity: {
-          issueKey: contract.issueKey,
-          contractVersion: contract.version,
-          authorizedBy: contract.authorizedBy,
-          authorizedPaths: contract.authorizedPaths,
-          protectedPaths: contract.protectedPaths,
-          approvedCategories: contract.approvedCategories,
-          requiredApprovers: contract.requiredApprovers,
-          expiresAt: contract.expiresAt,
-          approvalPropertyVersion: claim.approvalPropertyVersion,
-          approvalContractVersion: contract.authorizedBy.approvalContractVersion,
-        } }
+      ? {
+          ...baseRecord,
+          contractIdentity: {
+            issueKey: contract.issueKey,
+            contractVersion: contract.version,
+            authorizedBy: contract.authorizedBy,
+            authorizedPaths: contract.authorizedPaths,
+            protectedPaths: contract.protectedPaths,
+            approvedCategories: contract.approvedCategories,
+            requiredApprovers: contract.requiredApprovers,
+            expiresAt: contract.expiresAt,
+            approvalPropertyVersion: claim.approvalPropertyVersion,
+            approvalContractVersion: contract.authorizedBy.approvalContractVersion,
+          },
+        }
       : baseRecord;
+    const read: PolicyRead = { records: [record], contract, contractBlocker };
 
-    // Verify approval ledger if store and workspace/repo are available
-    if (store && workspaceUuid && repositoryUuid && contract !== null) {
-      const ledgerResult = await verifyApprovalLedger(contract, record, store, workspaceUuid, repositoryUuid);
-      if (ledgerResult === 'REVOKED') {
-        return refused('approval has been revoked', 'approval');
-      }
-      if (ledgerResult === 'NOT_FOUND') {
-        return refused('no approval record found in ledger', 'approval');
-      }
-      if (ledgerResult === 'MISMATCH') {
-        return refused('approval ledger content mismatch', 'approval');
-      }
-      if (ledgerResult === 'ERROR') {
-        return refused('approval ledger verification failed', 'approval');
-      }
+    if (contract === null) {
+      // Source-only with no contract: no approval can be created and no ledger identity can be
+      // bound. Callers that require approval must treat this as incomplete; the merge path does.
+      return { read, evidence: null, identity };
     }
 
-    return { records: [record], contract, contractBlocker };
+    let digests: PolicyDigests;
+    try {
+      digests = computePolicyDigests({
+        identity,
+        mapping,
+        contract,
+        approvedStatus,
+        approval: claim,
+        approvalPropertyVersion: claim.approvalPropertyVersion,
+        source,
+        rules,
+      });
+    } catch (error) {
+      return { read: refused(error instanceof Error ? error.message : 'unknown digest failure', 'contract'), evidence: null, identity };
+    }
+    return {
+      read,
+      evidence: {
+        mapping,
+        identity,
+        contract,
+        rules,
+        approval: claim,
+        approvedStatus,
+        source,
+        digests,
+        record,
+      },
+      identity,
+    };
   } catch (error) {
     // Every retrieval failure is the same outcome: the policy could not be read, so the merge blocks.
-    console.log(`DEBUG verifyPolicy: error=${error instanceof Error ? error.message : 'unknown'}, stage=${stage}`);
-    return refused(error instanceof Error ? error.message : 'unknown governance read failure', stage);
+    return {
+      read: refused(error instanceof Error ? error.message : 'unknown governance read failure', stage),
+      evidence: null,
+      identity,
+    };
   }
 }
 
 /**
- * Verify the approval ledger for a given contract record.
- * Reads the active pointer, approval event, and revocation marker from KVS.
- * Returns 'VALID' | 'REVOKED' | 'NOT_FOUND' | 'MISMATCH' | 'ERROR'.
- * 
- * A ledger is now mandatory. Missing or incomplete ledger records block the merge.
+ * Ledger-required verification: source verification plus validation of the immutable approval record,
+ * revocation marker and active pointer against the current content digests.
+ *
+ * `store` is mandatory. A missing store is an explicit refusal, never "skip the ledger".
  */
-async function verifyApprovalLedger(
-  _contract: JiraChangeContract,
-  record: ContractRecord,
+export async function verifyPolicyWithLedger(
+  mapping: Mapping,
+  transport: PolicyTransport = forgePolicyTransport,
   store: ConfigStore,
-  workspaceUuid: string,
-  repositoryUuid: string,
-): Promise<'VALID' | 'REVOKED' | 'NOT_FOUND' | 'MISMATCH' | 'ERROR'> {
-  try {
-    const installationId = getInstallationId();
-    const sc = scopeHash({ installationId, workspaceUuid, repositoryUuid });
-    const ih = issueHash(sc, record.contractId);
+  address: PolicyAddress,
+): Promise<LedgerVerificationResult> {
+  const source = await verifyPolicySource(mapping, transport, address);
+  const { identity } = source;
+  let ledger: LedgerVerification | null = null;
+  const read: PolicyRead = { ...source.read };
+  // An absent contract is not a ledger failure. It is incomplete setup, and the caller reports that
+  // explicitly; the merge path still refuses because no record can be authorised without it.
+  const contractAbsent = source.evidence === null && read.error === undefined && read.contract === null;
 
-    // 1. Read active pointer
-    const active = await store.get(activeKey(sc, ih));
-    console.log(`DEBUG verifyApprovalLedger: active=${JSON.stringify(active)}`);
-    if (!active || (active as ActivePointer).status === 'ABSENT') {
-      console.log(`DEBUG verifyApprovalLedger: NO ACTIVE POINTER - returning NOT_FOUND`);
-      // No ledger - block the merge (fail-closed)
-      return 'NOT_FOUND';
-    }
-
-    const pointer = active as ActivePointer;
-    if (pointer.status === 'REVOKED') {
-      // Check revocation marker exists
-      if (pointer.revokedApprovalId) {
-        const revoked = await store.get(revokedKey(sc, pointer.revokedApprovalId));
-        if (revoked) return 'REVOKED';
-      }
-      return 'REVOKED';
-    }
-
-    if (pointer.status !== 'APPROVED' || !pointer.approvalId) {
-      return 'MISMATCH';
-    }
-
-    // 2. Read approval event
-    const approval = await store.get(approvalKey(sc, pointer.approvalId));
-    if (!approval) return 'NOT_FOUND';
-
-    const approvalEvent = approval as ApprovalEvent;
-
-    // 3. Verify all digests match
-    const contractIdentity = record.contractIdentity;
-    if (!contractIdentity) return 'MISMATCH';
-
-    // Verify policy digest
-    if (pointer.policyDigest !== approvalEvent.policyDigest) return 'MISMATCH';
-
-    // 4. Verify Confluence identity binding
-    if (approvalEvent.confluencePageId !== record.source.pageId) return 'MISMATCH';
-    if (approvalEvent.confluencePropertyKey !== 'scope-sentinel-rules') return 'MISMATCH';
-    if (approvalEvent.confluencePropertyId !== record.source.propertyId) return 'MISMATCH';
-    if (approvalEvent.confluencePropertyVersion !== contractIdentity.approvalPropertyVersion) return 'MISMATCH';
-
-    // 5. Check revocation marker for this approval
-    const revoked = await store.get(revokedKey(sc, pointer.approvalId));
-    if (revoked) return 'REVOKED';
-
-    return 'VALID';
-  } catch {
-    return 'ERROR';
+  if (store === undefined || store === null) {
+    read.error = 'the approval ledger store is required; source-only verification cannot authorise a policy';
+    read.stage = 'approval';
+    return { read, ledger: null, evidence: source.evidence, identity, mapping };
   }
+
+  if (source.evidence !== null) {
+    ledger = await resolveApprovalLedger(store, {
+      identity,
+      mapping,
+      digests: source.evidence.digests,
+      source: source.evidence.source,
+      contractVersion: source.evidence.contract.version,
+      approvalContractVersion: source.evidence.contract.authorizedBy.approvalContractVersion,
+    });
+  } else if (!read.error) {
+    // Contract absent: resolve structurally for diagnostics/status. The caller decides whether an
+    // absent contract is a read error (merge) or incomplete configuration (admin).
+    ledger = await resolveApprovalLedger(store, { identity, mapping });
+  } else {
+    // Source verification failed. The ledger may still be structurally readable, but it is never
+    // content-verified; expose that distinction instead of claiming an approval.
+    ledger = await resolveApprovalLedger(store, { identity, mapping });
+  }
+  read.ledger = ledger;
+  if (contractAbsent) {
+    read.stage = 'contract-absent';
+  } else if (ledger !== null && ledger.state !== 'APPROVED' && !read.error) {
+    read.error = ledger.detail;
+    read.stage = 'approval';
+  } else if (ledger !== null && (ledger.state === 'APPROVED' && !ledger.checkedCurrentContent) && !read.error) {
+    // Defensive: the call above must supply digests whenever evidence exists.
+    read.error = 'the approval ledger was not checked against the current policy content';
+    read.stage = 'approval';
+  }
+  return { read, ledger, evidence: source.evidence, identity, mapping };
 }
 
+/**
+ * Production read: real mapping, real source transport, real ledger store. The merge check uses this
+ * through `forgePolicySource`; a source-only read is not a valid substitute here.
+ */
 export async function readPolicy(
   address: PolicyAddress,
   transport: PolicyTransport = forgePolicyTransport,
-  store?: ConfigStore,
+  store: ConfigStore = forgeConfigStore,
 ): Promise<PolicyRead> {
+  if (store === undefined || store === null) {
+    // Fail closed before touching the store: a null/absent dependency must produce the explicit
+    // ledger-required refusal, not a caught property-access error.
+    return refused('the approval ledger store is required; source-only verification cannot authorise a policy', 'approval');
+  }
   let mapping: Mapping;
   try {
     mapping = await readMapping(address, store);
   } catch (error) {
     return refused(error instanceof Error ? error.message : 'unknown governance configuration failure', 'mapping');
   }
-  return verifyPolicy(mapping, transport, store, address.workspaceUuid, address.repositoryUuid);
+  const result = await verifyPolicyWithLedger(mapping, transport, store, address);
+  if (result.evidence === null && !result.read.error) {
+    // No contract means there is nothing to bind an approval to. The source-only path may still be
+    // used for setup, but the ledger-required path must not pass.
+    return {
+      ...result.read,
+      error: 'no change contract exists for this issue; an approval cannot be bound or verified',
+      stage: 'contract-absent',
+    };
+  }
+  return result.read;
 }
 
-export const forgePolicySource: PolicySource = {
-  load: (address) => readPolicy(address),
-};
+/**
+ * Build the merge-check policy source. It always calls `readPolicy` with both a source transport and
+ * a ledger store; the shipped source uses the real Forge implementations and no source-only path.
+ * The factory exists so tests can pin that wiring with fixture transport/store.
+ */
+export function createForgePolicySource(
+  transport: PolicyTransport = forgePolicyTransport,
+  store: ConfigStore = forgeConfigStore,
+): PolicySource {
+  return { load: (address) => readPolicy(address, transport, store) };
+}
+
+export const forgePolicySource: PolicySource = createForgePolicySource();

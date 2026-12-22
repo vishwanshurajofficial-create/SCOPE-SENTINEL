@@ -10,10 +10,10 @@
  *
  * It performs no I/O and takes no clock. Callers fetch; this decides.
  */
-import { inputsHash, type CompiledPolicy } from './policy/compile.ts';
-import { blockingFindings, isComplete, type Verdict } from './policy/evaluate.ts';
-import type { Decision, EvidenceSnapshot, RevisionIdentity } from './evidence/snapshot.ts';
-import { verifySnapshot, validateSnapshot } from './evidence/snapshot.ts';
+import { inputsHash, type CompiledPolicy } from './policy/compile';
+import { blockingFindings, isComplete, type Verdict } from './policy/evaluate';
+import type { Decision, EvidenceSnapshot, RevisionIdentity } from './evidence/snapshot';
+import { verifySnapshot, validateSnapshot } from './evidence/snapshot';
 
 export type BlockReason =
   | 'NO_SNAPSHOT'
@@ -26,7 +26,11 @@ export type BlockReason =
   | 'VERSION_CHANGED'
   | 'INCOMPLETE'
   | 'NOT_PASS'
-  | 'INTERNAL_ERROR';
+  | 'INTERNAL_ERROR'
+  | 'INVALID_SIGNATURE'
+  | 'EXPIRED'
+  | 'REVOKED'
+  | 'UNKNOWN_KEY';
 
 export interface DecisionInput {
   /** null = nothing analysed for this revision yet. */
@@ -78,6 +82,10 @@ const BLOCK_MESSAGE: Partial<Record<BlockReason, string>> = {
   TAMPERED: 'evidence for this revision failed its integrity check.',
   POLICY_CHANGED: 'the governance policy changed after this revision was analysed. Re-analysis is required.',
   VERSION_CHANGED: 'the analyser changed since this revision was analysed. Re-analysis is required.',
+  INVALID_SIGNATURE: 'the signed evidence signature does not verify.',
+  EXPIRED: 'the signed evidence has expired.',
+  REVOKED: 'the signed evidence has been revoked.',
+  UNKNOWN_KEY: 'the signing key is not recognised.',
 };
 
 const NOT_PASS_MESSAGE: Record<Decision, string> = {

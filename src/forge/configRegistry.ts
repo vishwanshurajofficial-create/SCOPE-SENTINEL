@@ -14,7 +14,7 @@
  * Pure apart from the injected store: no clock, no network, no `@forge/api` route building.
  */
 import { kvs } from '@forge/kvs';
-import { sha256 } from '../core/policy/compile.ts';
+import { sha256 } from '../core/policy/compile';
 
 export interface PolicyAddress {
   /** From the invocation payload, never from a response body. */
@@ -143,20 +143,38 @@ export function generateApprovalId(scopeHash: string): string {
   return sha256(`${scopeHash}|${timestamp}|${nonce}`);
 }
 
-/** Approver allowlist stored in KVS. */
+/**
+ * Approver allowlist stored in KVS. Schema 2 adds a monotonic revision so a readback can detect a
+ * clobbering write or storage fault that lands before it. It does not prove the writer read the
+ * latest list and cannot detect a silent lost update. KVS has no compare-and-set for plain keys, so
+ * this is best-effort detection, not a linearizable lock; see adminService.
+ */
+export const APPROVER_LIST_SCHEMA_VERSION = 2 as const;
+
 export interface ApproverList {
-  schemaVersion: 1;
+  schemaVersion: 2;
   accounts: string[];
+  revision: number;
   updatedAt: string;
   updatedBy: string;
 }
 
-/** Approval event — immutable, create-only via FAIL_IF_EXISTS. */
+/** Approval ledger record schema. Version 1 records are refused as incompatible, never migrated in place. */
+export const APPROVAL_LEDGER_SCHEMA_VERSION = 2 as const;
+
+/**
+ * Approval event — immutable, create-only via FAIL_IF_EXISTS.
+ *
+ * The identity is derived from the exact source content that was approved, not from a client
+ * request or the acting approver. `operationId` is stable across retries of the same approval.
+ */
 export interface ApprovalEvent {
-  schemaVersion: 1;
+  schemaVersion: 2;
   approvalId: string;
+  operationId: string;
   eventType: 'APPROVED';
   scopeHash: string;
+  issueHash: string;
   installationId: string;
   workspaceUuid: string;
   repositoryUuid: string;
@@ -164,43 +182,79 @@ export interface ApprovalEvent {
   contractDigest: string;
   rulesDigest: string;
   policyDigest: string;
+  contractVersion: number;
+  approvalContractVersion: number;
+  approvalPropertyVersion: number;
+  confluencePropertyVersion: number;
   approverAccountId: string;
   approvalTimestamp: string;
   approvalReference: string;
-  // Explicit Confluence identity binding
   confluencePageId: string;
   confluencePropertyKey: string;
   confluencePropertyId: string;
-  confluencePropertyVersion: number;
 }
 
-/** Revocation marker — immutable, create-only via FAIL_IF_EXISTS. */
+/**
+ * Revocation marker — immutable, create-only via FAIL_IF_EXISTS.
+ *
+ * It repeats the approval's scope, source identity and digests, so a marker for one approval can
+ * never be interpreted as revoking another record. Revocation is permanent for that approval ID;
+ * re-approval requires the source approval/content to change.
+ */
 export interface RevocationEvent {
-  schemaVersion: 1;
+  schemaVersion: 2;
   revocationId: string;
+  operationId: string;
   eventType: 'REVOKED';
   approvalId: string;
   scopeHash: string;
+  issueHash: string;
+  installationId: string;
+  workspaceUuid: string;
+  repositoryUuid: string;
+  jiraIssueKey: string;
+  contractDigest: string;
+  rulesDigest: string;
+  policyDigest: string;
+  contractVersion: number;
+  approvalContractVersion: number;
+  approvalPropertyVersion: number;
+  confluencePropertyVersion: number;
+  confluencePageId: string;
+  confluencePropertyKey: string;
+  confluencePropertyId: string;
   revokerAccountId: string;
   revocationTimestamp: string;
   revocationReference: string;
   reason?: string;
 }
 
-/** Active pointer — mutable, updated via OVERRIDE. */
+/**
+ * Active pointer — mutable, updated via OVERRIDE.
+ *
+ * It is an index, not the authority. Verification reads the immutable approval event and revocation
+ * marker directly and compares the current source digests; a stale pointer can only make a policy
+ * fail closed. `pointerRevisionId` and `lastOperationId` are deterministic and must correspond to
+ * the event they name.
+ */
 export interface ActivePointer {
-  schemaVersion: 1;
+  schemaVersion: 2;
   scopeHash: string;
   issueHash: string;
+  installationId: string;
+  workspaceUuid: string;
+  repositoryUuid: string;
   jiraIssueKey: string;
   status: 'APPROVED' | 'REVOKED' | 'ABSENT';
   approvalId?: string;
   policyDigest?: string;
+  contractDigest?: string;
+  rulesDigest?: string;
+  revocationId?: string;
   pointerRevisionId: string;
+  lastOperationId: string;
   updatedAt: string;
   updatedBy: string;
-  // Revoked state fields
   revokedAt?: string;
   revokedBy?: string;
-  revokedApprovalId?: string;
 }

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { handler, check, INVALID_PAYLOAD_MESSAGE } from '../src/forge/mergeCheck.ts';
+import { handler, check, INVALID_PAYLOAD_MESSAGE } from '../src/forge/mergeCheck';
 
 // Well-formed payloads that pass validation reach the network client, which fails closed on a non-ok
 // response. No Forge runtime, no network: every one of these must still return a block, never throw.

@@ -7,10 +7,10 @@
  * Remediation is generated from the verdict status rather than from free text, so it can never
  * promise something the check did not establish.
  */
-import type { CompiledPolicy } from './policy/compile.ts';
-import type { Status, Verdict } from './policy/evaluate.ts';
-import type { Severity } from './policy/schema.ts';
-import type { Completeness, Decision } from './evidence/snapshot.ts';
+import type { CompiledPolicy } from './policy/compile';
+import type { Status, Verdict } from './policy/evaluate';
+import type { Severity } from './policy/schema';
+import type { Completeness, Decision } from './evidence/snapshot';
 
 export interface Finding {
   /** Stable within one analysis: rule, path and line. */

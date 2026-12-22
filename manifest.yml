@@ -11,8 +11,7 @@ modules:
   bitbucket:repoSettingsMenuPage:
     - key: scope-sentinel-settings
       title: Governance
-      # UI Kit is rendered by Forge itself, so there is no bundle to build: no Vite, no index.html.
-      render: native
+      # Custom UI: served from static/scope-sentinel-ui/build/index.html via Forge static resource hosting.
       resource: scope-sentinel-ui
       resolver:
         function: ss-settings-resolver
@@ -30,13 +29,9 @@ permissions:
     - read:repository:bitbucket
     # Required by @forge/kvs (V26–V33). Without it every evidence read and write fails at runtime.
     - storage:app
-    # Jira: the change-contract issue property and the issue changelog that proves the approval.
-    - read:jira-work
-    # Confluence: the governance page property carrying the rules and their approval.
-    - read:page:confluence
 resources:
   - key: scope-sentinel-ui
-    path: src/frontend/index.jsx
+    path: static/scope-sentinel-ui/build
 app:
   runtime:
     name: nodejs22.x

@@ -22,9 +22,16 @@ import {
   type AdminContext,
   type AdminDeps,
   type Authorization,
-} from '../src/forge/adminService.ts';
-import { mappingKey, type ConfigStore } from '../src/forge/configRegistry.ts';
-import type { PolicyTransport } from '../src/forge/policySource.ts';
+} from '../src/forge/adminService';
+import { approvalKey, activeKey, mappingKey, type ConfigStore } from '../src/forge/configRegistry';
+import {
+  buildApprovalEvent,
+  buildApprovedPointer,
+  computePolicyDigests,
+  ledgerIdentity,
+} from '../src/forge/approvalLedger';
+import { validateChangeContract } from '../src/core/contract/changeContract';
+import type { PolicyTransport } from '../src/forge/policySource';
 
 const WORKSPACE = '{11111111-1111-4111-8111-111111111111}';
 const REPOSITORY = '{22222222-2222-4222-8222-222222222222}';
@@ -66,6 +73,7 @@ const contract = {
 const rulesProperty = {
   results: [
     {
+      id: 'prop-1',
       key: 'scope-sentinel-rules',
       value: {
         rules: [{ kind: 'PROTECTED_PATH', id: 'no-deep-imports', severity: 'BLOCKING', path: 'src/**' }],
@@ -114,7 +122,16 @@ function transport(
       json: async () => value,
     });
     if (target.value.includes('/changelog')) return body(overrides.changelog ?? changelog);
-    if (target.value.includes('scope-sentinel-contract')) return body({ value: overrides.contract ?? contract });
+    if (target.value.includes('scope-sentinel-contract')) {
+      const value = target.value.includes('GOV-8')
+        ? {
+            ...(overrides.contract as Record<string, unknown> | undefined ?? contract),
+            issueKey: 'GOV-8',
+            policy: { pageId: '9' },
+          }
+        : overrides.contract ?? contract;
+      return body({ value });
+    }
     return body(overrides.rules ?? rulesProperty);
   };
   return { jira: respond, confluence: respond, calls } as PolicyTransport & { calls: string[] };
@@ -122,10 +139,44 @@ function transport(
 
 const allow: Authorization = { ok: true };
 
+/** The healthy baseline ledger, built from exactly the source the default transport serves. */
+function healthySeed(): Record<string, unknown> {
+  const mapping = { issueKey: ISSUE, pageId: PAGE } as const;
+  const identity = ledgerIdentity(address, mapping);
+  const validated = validateChangeContract(contract);
+  const claim = { accountId: ACCOUNT, transitionId: '31', at: AT, approvalPropertyVersion: 7 };
+  const source = { pageId: PAGE, propertyKey: 'scope-sentinel-rules', propertyId: 'prop-1', propertyVersion: 7 };
+  const rules = rulesProperty.results[0]!.value.rules;
+  const digests = computePolicyDigests({
+    identity,
+    mapping,
+    contract: validated,
+    approvedStatus: 'Approved',
+    approval: claim,
+    source,
+    rules,
+    approvalPropertyVersion: 7,
+  });
+  const event = buildApprovalEvent({
+    identity,
+    mapping,
+    contract: validated,
+    source,
+    digests,
+    approverAccountId: ACCOUNT,
+    at: new Date(AT),
+  });
+  const pointer = buildApprovedPointer({ identity, approval: event, actorAccountId: ACCOUNT, at: new Date(AT) });
+  return {
+    [approvalKey(identity.scopeHash, event.approvalId)]: event,
+    [activeKey(identity.scopeHash, identity.issueHash)]: pointer,
+  };
+}
+
 function deps(overrides: Partial<AdminDeps> = {}): AdminDeps & { written: string[] } {
   const written: string[] = [];
   return {
-    store: store(),
+    store: store(healthySeed()),
     transport: transport(),
     authorize: async () => allow,
     now: () => new Date('2026-11-23T00:00:00.000Z'),
@@ -353,7 +404,7 @@ test('a rule that does not compile is INVALID even with a proven approval', asyn
 });
 
 test('readiness of a mapping is independent of where it was stored', async () => {
-  const readiness = await readinessOf({ issueKey: ISSUE, pageId: PAGE }, deps());
+  const readiness = await readinessOf({ issueKey: ISSUE, pageId: PAGE }, deps(), address);
   assert.equal(readiness.state, 'READY');
 });
 
@@ -413,7 +464,7 @@ test('saving twice is idempotent for the same mapping', async () => {
 test('a later save replaces an earlier one, and the newest mapping is what is read', async () => {
   const d = deps();
   await save(context, { issueKey: ISSUE, pageId: PAGE }, d);
-  const second = await save(context, { issueKey: 'GOV-8', pageId: PAGE }, d);
+  const second = await save(context, { issueKey: 'GOV-8', pageId: '9' }, d);
   assert.equal(second.saved, true);
   const readiness = await describe(context, d);
   assert.equal(readiness.mapping?.issueKey, 'GOV-8');
@@ -431,10 +482,10 @@ test('a configuration change after a previous validation is detectable: the mapp
   const d = deps();
   await save(context, { issueKey: ISSUE, pageId: PAGE }, d);
   const before = await describe(context, d);
-  await save(context, { issueKey: 'GOV-9', pageId: '9' }, d);
+  await save(context, { issueKey: 'GOV-8', pageId: '9' }, d);
   const after = await describe(context, d);
   assert.equal(before.mapping?.issueKey, ISSUE);
-  assert.equal(after.mapping?.issueKey, 'GOV-9');
+  assert.equal(after.mapping?.issueKey, 'GOV-8');
   assert.notEqual(after.mapping?.pageId, before.mapping?.pageId);
 });
 

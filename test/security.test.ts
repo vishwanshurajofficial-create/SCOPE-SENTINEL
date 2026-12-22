@@ -4,14 +4,14 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzeSource } from '../src/core/analyze/imports.ts';
-import { contractBlocker, validateChangeContract } from '../src/core/contract/changeContract.ts';
-import { compile } from '../src/core/policy/compile.ts';
-import { evaluatePolicy, blockingFindings, type ChangedFile } from '../src/core/policy/evaluate.ts';
-import { validateGlob } from '../src/core/policy/schema.ts';
-import { decideMerge } from '../src/core/decide.ts';
-import { buildSnapshot } from '../src/core/evidence/snapshot.ts';
-import type { Verdict } from '../src/core/policy/evaluate.ts';
+import { analyzeSource } from '../src/core/analyze/imports';
+import { contractBlocker, validateChangeContract } from '../src/core/contract/changeContract';
+import { compile } from '../src/core/policy/compile';
+import { evaluatePolicy, blockingFindings, type ChangedFile } from '../src/core/policy/evaluate';
+import { validateGlob } from '../src/core/policy/schema';
+import { decideMerge } from '../src/core/decide';
+import { buildSnapshot } from '../src/core/evidence/snapshot';
+import type { Verdict } from '../src/core/policy/evaluate';
 
 const approval = { approvedBy: 'a', approvedAt: '2026-11-19T00:00:00Z', transitionId: 't' };
 

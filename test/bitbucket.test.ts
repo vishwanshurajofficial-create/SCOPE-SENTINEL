@@ -8,7 +8,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fetchFacts, type Transport } from '../src/forge/bitbucket.ts';
+import { fetchFacts, type Transport } from '../src/forge/bitbucket';
 
 const WORKSPACE = '{cc8e193d-7603-4dfd-8771-fcc8960aa0fb}';
 const REPOSITORY = '{15a31549-1cff-45dc-9d0d-310114c5038b}';

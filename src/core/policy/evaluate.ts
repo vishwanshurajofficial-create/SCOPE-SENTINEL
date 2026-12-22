@@ -8,8 +8,8 @@
  * This file knows nothing about git, Confluence or Forge. Facts come in, verdicts go out.
  */
 import { matchesGlob } from 'node:path';
-import { type Rule, type RuleKind, type Severity, tierOf } from './schema.ts';
-import type { CompiledPolicy } from './compile.ts';
+import { type Rule, type RuleKind, type Severity, tierOf } from './schema';
+import type { CompiledPolicy } from './compile';
 
 export type Status = 'VERIFIED' | 'VIOLATION' | 'INCOMPLETE' | 'UNRESOLVED';
 

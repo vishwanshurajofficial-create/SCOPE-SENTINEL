@@ -25,7 +25,7 @@
  * is the merge check recomputing `inputsHash` from live policy, which a forger cannot predict.
  */
 import { kvs } from '@forge/kvs';
-import { cacheKey, verifySnapshot, type EvidenceSnapshot, type RevisionIdentity } from '../core/evidence/snapshot.ts';
+import { cacheKey, verifySnapshot, type EvidenceSnapshot, type RevisionIdentity } from '../core/evidence/snapshot';
 import {
   chunkHash,
   chunkVerdicts,
@@ -36,8 +36,8 @@ import {
   worstCaseBytes,
   type EvidenceManifest,
   type VerdictChunk,
-} from '../core/evidence/manifest.ts';
-import { sha256 } from '../core/policy/compile.ts';
+} from '../core/evidence/manifest';
+import { sha256 } from '../core/policy/compile';
 
 export interface SnapshotStore {
   /** Raw, unvalidated. Everything read from storage crosses `readManifest`/`readChunk` before use. */

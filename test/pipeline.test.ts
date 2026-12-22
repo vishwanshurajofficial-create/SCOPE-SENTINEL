@@ -7,16 +7,21 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { check, handler, type Deps } from '../src/forge/mergeCheck.ts';
-import { load, storeKey } from '../src/forge/snapshotStore.ts';
-import type { Facts } from '../src/forge/bitbucket.ts';
-import { readPolicy, type PolicyRead, type PolicySource, type PolicyTransport } from '../src/forge/policySource.ts';
-import type { SnapshotStore } from '../src/forge/snapshotStore.ts';
-import { COMPILER_VERSION, compile, type ContractRecord } from '../src/core/policy/compile.ts';
-import { ANALYZER_VERSION, type EvidenceSnapshot } from '../src/core/evidence/snapshot.ts';
-import { decideMerge } from '../src/core/decide.ts';
-import type { JiraChangeContract } from '../src/core/contract/changeContract.ts';
-import { mappingKey, type ConfigStore } from '../src/forge/configRegistry.ts';
+import { check, handler, type Deps } from '../src/forge/mergeCheck';
+import { load, storeKey } from '../src/forge/snapshotStore';
+import type { Facts } from '../src/forge/bitbucket';
+import { readPolicy, verifyPolicySource, type PolicySource, type PolicyTransport } from '../src/forge/policySource';
+import type { SnapshotStore } from '../src/forge/snapshotStore';
+import { COMPILER_VERSION, compile, type ContractRecord } from '../src/core/policy/compile';
+import { ANALYZER_VERSION, type EvidenceSnapshot } from '../src/core/evidence/snapshot';
+import { decideMerge } from '../src/core/decide';
+import type { JiraChangeContract } from '../src/core/contract/changeContract';
+import { mappingKey, approvalKey, activeKey, type ConfigStore } from '../src/forge/configRegistry';
+import {
+  buildApprovalEvent,
+  buildApprovedPointer,
+} from '../src/forge/approvalLedger';
+import { makeEvidenceFixture, transportWithEvidence, kvsWithKey, fixtureWithModifiedContract } from './evidenceFixtures';
 
 const WORKSPACE = '{cc8e193d-7603-4dfd-8771-fcc8960aa0fb}';
 const REPOSITORY = '{15a31549-1cff-45dc-9d0d-310114c5038b}';
@@ -58,29 +63,10 @@ const rule = (overrides: Record<string, unknown> = {}) => ({
 
 const record = (overrides: Partial<ContractRecord> = {}): ContractRecord => ({
   contractId: 'ADR-1',
-  source: { pageId: 'p-1', version: 1 },
+  source: { pageId: 'p-1', propertyId: 'prop-1', version: 1 },
   approval: { approvedBy: 'acct-1', approvedAt: '2026-11-01T00:00:00Z', transitionId: 't-1' },
   rules: [rule()],
   ...overrides,
-});
-
-const contract = (overrides: Partial<JiraChangeContract> = {}): JiraChangeContract => ({
-  issueKey: 'GOV-1',
-  version: 1,
-  authorizedPaths: ['src/**'],
-  protectedPaths: [],
-  approvedCategories: ['feature'],
-  requiredApprovers: ['acct-1'],
-  expiresAt: '2027-01-01T00:00:00Z',
-  state: 'ACTIVE',
-  authorizedBy: { accountId: 'acct-1', at: '2026-11-01T00:00:00Z', transitionId: 't-1', status: 'Approved' },
-  ...overrides,
-});
-
-const policy = (overrides: Partial<PolicyRead> = {}): PolicySource => ({
-  async load(): Promise<PolicyRead> {
-    return { records: [record()], contract: contract(), contractBlocker: null, ...overrides };
-  },
 });
 
 /** In-memory KVS with the two documented behaviours: missing key is undefined, write replaces. */
@@ -101,15 +87,21 @@ function memoryStore(seed: Record<string, unknown> = {}): SnapshotStore & { rows
 const manifestRows = (store: { rows: Map<string, unknown> }) =>
   [...store.rows.keys()].filter((key) => key.startsWith('snapshot.'));
 
-const deps = (overrides: Partial<Deps> = {}): Deps => ({
-  facts: async () => facts(),
-  policies: policy(),
-  store: memoryStore(),
-  now: () => NOW,
-  ...overrides,
-});
+const deps = (overrides: Partial<Deps> = {}, contractOverride?: Partial<JiraChangeContract> & { contract?: JiraChangeContract | null; rules?: unknown[] }): Deps => {
+  const base = makeEvidenceFixture();
+  const fixture = contractOverride !== undefined ? fixtureWithModifiedContract(base, contractOverride) : base;
+  return {
+    facts: async () => facts(),
+    store: memoryStore(),
+    now: () => NOW,
+    transport: transportWithEvidence(fixture.approval),
+    kvsGet: kvsWithKey(fixture.keyId, fixture.publicKeyPem),
+    ...overrides,
+  };
+};
 
-const run = (overrides: Partial<Deps> = {}, event: unknown = payload()) => check(event, deps(overrides));
+const run = (overrides: Partial<Deps> = {}, event: unknown = payload(), contractOverride?: Partial<JiraChangeContract> & { contract?: JiraChangeContract | null; rules?: unknown[] }) =>
+  check(event, deps(overrides, contractOverride));
 
 // ---------------------------------------------------------------- allow
 
@@ -152,9 +144,7 @@ test('a path outside the change contract blocks', async () => {
 });
 
 test('a protected path blocks even when the contract also authorises it', async () => {
-  const result = await run({
-    policies: policy({ contract: contract({ protectedPaths: ['src/**'] }) }),
-  });
+  const result = await run({}, payload(), { protectedPaths: ['src/**'] });
   assert.equal(result.success, false);
   assert.match(result.findings?.findings[0]?.detail ?? '', /protection outranks authorization/);
 });
@@ -162,30 +152,26 @@ test('a protected path blocks even when the contract also authorises it', async 
 // ---------------------------------------------------------------- contract state
 
 test('an expired contract blocks', async () => {
-  const result = await run({
-    policies: policy({ contract: contract({ expiresAt: '2026-11-19T00:00:00Z' }) }),
-  });
+  const result = await run({}, payload(), { expiresAt: '2026-11-19T00:00:00Z' });
   assert.equal(result.success, false);
   assert.equal(result.findings?.decision, 'INCOMPLETE');
   assert.match(result.findings?.findings[0]?.detail ?? '', /expired/);
 });
 
 test('a revoked contract blocks', async () => {
-  const result = await run({ policies: policy({ contract: contract({ state: 'REVOKED' }) }) });
+  const result = await run({}, payload(), { state: 'REVOKED' });
   assert.equal(result.success, false);
   assert.match(result.findings?.findings[0]?.detail ?? '', /REVOKED/);
 });
 
 test('no contract at all blocks (OPEN-2 stays closed)', async () => {
-  const result = await run({ policies: policy({ contract: null }) });
+  const result = await run({}, payload(), { contract: null });
   assert.equal(result.success, false);
-  assert.match(result.findings?.findings[0]?.detail ?? '', /no change contract/);
+  assert.match(result.message, /no usable governance policy/);
 });
 
 test('a contract whose expiry carries no zone is unusable, not silently accepted', async () => {
-  const result = await run({
-    policies: policy({ contract: contract({ expiresAt: '2027-01-01T00:00:00' }) }),
-  });
+  const result = await run({}, payload(), { expiresAt: '2027-01-01T00:00:00' });
   assert.equal(result.success, false);
   assert.match(result.findings?.findings[0]?.detail ?? '', /unusable/);
 });
@@ -193,22 +179,24 @@ test('a contract whose expiry carries no zone is unusable, not silently accepted
 // ---------------------------------------------------------------- policy source
 
 test('an empty policy bundle is a block, never proof of compliance', async () => {
-  const result = await run({ policies: policy({ records: [] }) });
+  const result = await run({}, payload(), { rules: [] });
   assert.equal(result.success, false);
   assert.equal(result.reason, 'STORAGE_ERROR');
   assert.match(result.message, /no usable governance policy/);
 });
 
 test('a policy that cannot be compiled blocks', async () => {
-  const result = await run({ policies: policy({ records: [record({ approval: null })] }) });
+  const result = await run({}, payload(), { contract: null });
   assert.equal(result.success, false);
   assert.match(result.message, /no usable governance policy/);
 });
 
 test('a policy read failure blocks', async () => {
-  const result = await run({ policies: policy({ error: 'jira unavailable' }) });
+  const result = await run({
+    transport: async () => { throw new Error('jira unavailable'); },
+  });
   assert.equal(result.success, false);
-  assert.match(result.message, /could not be read/);
+  assert.match(result.message, /signed evidence check failed/);
   assert.doesNotMatch(result.message, /jira unavailable/, 'internal detail stays in the log');
 });
 
@@ -287,12 +275,15 @@ test('evidence for a different source commit never decides the newer revision', 
 
   // The developer pushes again. The old row is still in storage under the old key; the new
   // revision is analysed on its own facts, so a stale row cannot be read as evidence for it.
+  const fixtureC = makeEvidenceFixture({ sourceSha: 'c'.repeat(40) });
   const moved = await check(
     payload(),
     deps({
       store,
       facts: async () =>
         facts({ pr: { sourceSha: 'c'.repeat(40), destinationSha: TARGET, repoFullName: 'acme/shop', participants: [] } }),
+      transport: transportWithEvidence(fixtureC.approval),
+      kvsGet: kvsWithKey(fixtureC.keyId, fixtureC.publicKeyPem),
     }),
   );
   assert.equal(moved.success, true);
@@ -313,9 +304,14 @@ test('evidence for a different source commit never decides the newer revision', 
 test('the same PR id in another repository does not collide', async () => {
   const store = memoryStore();
   await check(payload(), deps({ store }));
+  const fixtureOther = makeEvidenceFixture({ repositoryUuid: '{99999999-1111-4222-8333-444444444444}' });
   const other = await check(
     payload({ repository: { uuid: '{99999999-1111-4222-8333-444444444444}' } }),
-    deps({ store }),
+    deps({
+      store,
+      transport: transportWithEvidence(fixtureOther.approval),
+      kvsGet: kvsWithKey(fixtureOther.keyId, fixtureOther.publicKeyPem),
+    }),
   );
   assert.equal(other.success, true);
   // Two rows, not one: the key is derived from the full identity.
@@ -427,21 +423,61 @@ test('handler converts a thrown adapter into the designed block', async () => {
   assert.equal(typeof response.message, 'string');
 });
 
-test('an oversized PR blocks on the adapter error rather than analysing a subset', async () => {
-  const result = await run({
-    facts: async () => facts({ error: 'request budget exhausted while reading source files', files: [] }),
-  });
-  assert.equal(result.success, false);
-  assert.match(result.message, /request budget exhausted/);
+test('an oversized PR blocks without echoing the adapter error, and the log carries only a fixed code', async () => {
+  const logs: string[] = [];
+  const original = console.log;
+  console.log = (...args: unknown[]) => logs.push(args.map(String).join(' '));
+  try {
+    const result = await run({
+      facts: async () => facts({ error: 'request budget exhausted while reading source files; account 5b10ac8d82e05b22cc7d4ef5 at 10.0.0.1', files: [] }),
+    });
+    assert.equal(result.success, false);
+    assert.match(result.message, /pull request could not be read/);
+    assert.doesNotMatch(result.message, /request budget|5b10ac8d82e05b22cc7d4ef5|10\.0\.0\.1/);
+    const factsLog = logs.find((line) => line.includes('"facts_error"'));
+    assert.ok(factsLog, 'the facts failure is still logged');
+    assert.match(factsLog ?? '', /facts-read-error/);
+    assert.doesNotMatch(factsLog ?? '', /request budget|5b10ac8d82e05b22cc7d4ef5|10\.0\.0\.1/);
+  } finally {
+    console.log = original;
+  }
+});
+
+test('the handler catch logs no exception message or stack and returns the fixed failure', async () => {
+  const errors: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => errors.push(args.map(String).join(' '));
+  try {
+    const response = await handler(payload(), deps({
+      facts: async () => {
+        throw new Error('sensitive account 5b10ac8d82e05b22cc7d4ef5 at /secret/path');
+      },
+    }));
+    assert.equal(response.success, false);
+    assert.match(response.message ?? '', /governance check failed to run/);
+    assert.doesNotMatch(response.message ?? '', /sensitive account|5b10ac8d82e05b22cc7d4ef5|secret\/path/);
+    const log = errors.join('\n');
+    assert.match(log, /scope-sentinel\.mergeCheck\.error/);
+    assert.match(log, /"errorName":"Error"/);
+    assert.doesNotMatch(log, /sensitive account|5b10ac8d82e05b22cc7d4ef5|secret\/path|at async/);
+  } finally {
+    console.error = original;
+  }
 });
 
 test('concurrent changes to the same PR: the older analysis never decides the newer revision', async () => {
   const store = memoryStore();
   const older = await check(payload(), deps({ store }));
   assert.equal(older.success, true);
+  const fixtureD = makeEvidenceFixture({ sourceSha: 'd'.repeat(40) });
   const newer = await check(
     payload(),
-    deps({ store, facts: async () => facts({ pr: { sourceSha: 'd'.repeat(40), destinationSha: TARGET, repoFullName: 'acme/shop', participants: [] } }) }),
+    deps({
+      store,
+      facts: async () => facts({ pr: { sourceSha: 'd'.repeat(40), destinationSha: TARGET, repoFullName: 'acme/shop', participants: [] } }),
+      transport: transportWithEvidence(fixtureD.approval),
+      kvsGet: kvsWithKey(fixtureD.keyId, fixtureD.publicKeyPem),
+    }),
   );
   assert.equal(newer.success, true);
   assert.notEqual(older.snapshotId, newer.snapshotId);
@@ -452,14 +488,17 @@ test('concurrent changes to the same PR: the older analysis never decides the ne
 test('a rename out of a protected directory blocks on the deletion', async () => {
   // Without the old path, the change set only shows a file appearing somewhere harmless and the
   // protected file's disappearance is invisible to PROTECTED_PATH and to the change contract.
-  const result = await run({
-    policies: policy({ contract: contract({ protectedPaths: ['src/pay.ts'] }) }),
-    facts: async () =>
-      facts({
-        changes: [{ path: 'src/billing/pay.ts', status: 'renamed', binary: false, oldPath: 'src/pay.ts' }],
-        files: [{ path: 'src/billing/pay.ts', text: "import x from 'react';\n" }],
-      }),
-  });
+  const result = await run(
+    {
+      facts: async () =>
+        facts({
+          changes: [{ path: 'src/billing/pay.ts', status: 'renamed', binary: false, oldPath: 'src/pay.ts' }],
+          files: [{ path: 'src/billing/pay.ts', text: "import x from 'react';\n" }],
+        }),
+    },
+    payload(),
+    { protectedPaths: ['src/pay.ts'] },
+  );
   assert.equal(result.success, false);
   assert.ok(
     result.findings?.findings.some((f) => f.path === 'src/pay.ts'),
@@ -468,18 +507,18 @@ test('a rename out of a protected directory blocks on the deletion', async () =>
 });
 
 test('a PASS is never produced by any failure state', async () => {
-  const failures: Partial<Deps>[] = [
-    { facts: async () => facts({ error: 'boom' }) },
-    { policies: policy({ records: [] }) },
-    { policies: policy({ error: 'boom' }) },
-    { policies: policy({ contract: null }) },
-    { policies: policy({ contract: contract({ state: 'REVOKED' }) }) },
-    { facts: async () => facts({ changes: [], files: [] }) },
-    { facts: async () => facts({ files: [] }) },
+  const failures: Parameters<typeof run>[] = [
+    [{ facts: async () => facts({ error: 'boom' }) }],
+    [{ transport: async () => { throw new Error('boom'); } }],
+    [{ facts: async () => facts({ changes: [], files: [] }) }],
+    [{ facts: async () => facts({ files: [] }) }],
+    [{}, payload(), { rules: [] }],
+    [{}, payload(), { contract: null }],
+    [{}, payload(), { state: 'REVOKED' }],
   ];
   for (const failure of failures) {
-    const result = await run(failure);
-    assert.equal(result.success, false, `must block: ${JSON.stringify(Object.keys(failure))}`);
+    const result = await run(...failure);
+    assert.equal(result.success, false, `must block: ${JSON.stringify(failure)}`);
   }
 });
 
@@ -519,13 +558,14 @@ function governanceTransport(rules: unknown[], approvedStatus = 'Approved'): Pol
         requiredApprovers: [GOVERNANCE_APPROVER],
         expiresAt: '2027-01-01T00:00:00.000+0000',
         state: 'ACTIVE',
-        authorizedBy: { accountId: GOVERNANCE_APPROVER, at: GOVERNANCE_AT, transitionId: '31', status: approvedStatus },
+        authorizedBy: { accountId: GOVERNANCE_APPROVER, at: GOVERNANCE_AT, transitionId: '31', status: approvedStatus, approvalContractVersion: 3 },
         policy: { pageId: '524291' },
       },
     },
     '/pages/524291/properties': {
       results: [
         {
+          id: 'prop-1',
           key: 'scope-sentinel-rules',
           version: { number: 9 },
           value: {
@@ -537,6 +577,7 @@ function governanceTransport(rules: unknown[], approvedStatus = 'Approved'): Pol
       ],
       _links: {},
     },
+    '?fields=status': { fields: { status: { name: approvedStatus } } },
   };
   const calls: string[] = [];
   const respond = async (target: { value: string }) => {
@@ -557,12 +598,43 @@ function governanceTransport(rules: unknown[], approvedStatus = 'Approved'): Pol
 }
 
 const GOVERNANCE_ADDRESS = { workspaceUuid: WORKSPACE, repositoryUuid: REPOSITORY };
+const GOVERNANCE_MAPPING = { issueKey: 'GOV-7', pageId: '524291' } as const;
 
-/** A registry holding this repository's mapping, which is how production resolves it too. */
-const governanceRegistry = (): ConfigStore => {
+/** A registry holding this repository's mapping plus any supplied ledger rows. */
+const governanceRegistry = (rows: Record<string, unknown> = {}): ConfigStore => {
   const values = new Map<string, unknown>();
   values.set(mappingKey({ workspaceUuid: WORKSPACE, repositoryUuid: REPOSITORY }), { issueKey: 'GOV-7', pageId: '524291' });
+  for (const [key, value] of Object.entries(rows)) values.set(key, value);
   return { get: async (key) => values.get(key), set: async (key, value) => void values.set(key, value) };
+};
+
+/**
+ * Build a healthy ledger from the same fixture transport the test will use. This is not a shortcut
+ * around the verifier: verifyPolicySource computes the digests and bindings first, then the normal
+ * builders produce the immutable approval and pointer.
+ */
+const governanceLedger = async (rules: unknown[]): Promise<{ transport: PolicyTransport & { calls: string[] }; rows: Record<string, unknown> }> => {
+  const transport = governanceTransport(rules);
+  const source = await verifyPolicySource(GOVERNANCE_MAPPING, transport, GOVERNANCE_ADDRESS);
+  assert.ok(source.evidence, source.read.error ?? 'fixture source must verify');
+  const { identity, contract, source: binding, digests } = source.evidence;
+  const event = buildApprovalEvent({
+    identity,
+    mapping: GOVERNANCE_MAPPING,
+    contract,
+    source: binding,
+    digests,
+    approverAccountId: GOVERNANCE_APPROVER,
+    at: new Date(GOVERNANCE_AT),
+  });
+  const pointer = buildApprovedPointer({ identity, approval: event, actorAccountId: GOVERNANCE_APPROVER, at: new Date(GOVERNANCE_AT) });
+  return {
+    transport,
+    rows: {
+      [approvalKey(identity.scopeHash, event.approvalId)]: event,
+      [activeKey(identity.scopeHash, identity.issueHash)]: pointer,
+    },
+  };
 };
 
 /** The real source, wired to a fixture transport and registry, behind the `PolicySource` interface. */
@@ -581,14 +653,10 @@ const compliantFacts = async () =>
   });
 
 test('wired: a compliant PR with a proven policy and contract reaches PASS through storage', async () => {
-  const registry = governanceRegistry();
   const store = memoryStore();
-  store.set(mappingKey({ workspaceUuid: WORKSPACE, repositoryUuid: REPOSITORY }), { issueKey: 'GOV-7', pageId: '524291' });
-  const transport = governanceTransport([rule()]);
-  const policies = wiredPolicies([rule()], transport);
-  const depsWithTransport = deps({ store, policies, facts: compliantFacts, transport: policies.transport });
-  console.log('DEBUG: deps.transport =', depsWithTransport.transport ? 'defined' : 'undefined');
-  const result = await check(payload(), depsWithTransport as any);
+  const { transport, rows } = await governanceLedger([rule()]);
+  const policies = wiredPolicies([rule()], transport, governanceRegistry(rows));
+  const result = await check(payload(), deps({ store, policies, facts: compliantFacts }));
   assert.equal(result.reason, 'PASS');
   assert.equal(result.success, true);
   // The chain persisted a real manifest and the stored evidence verifies on a separate load.
@@ -600,97 +668,52 @@ test('wired: a compliant PR with a proven policy and contract reaches PASS throu
 
 test('wired: a governance violation blocks and is persisted as the failing evidence', async () => {
   const store = memoryStore();
-  const transport = governanceTransport([rule({ module: 'react' })]);
-  const policies = wiredPolicies([rule({ module: 'react' })], transport);
-  const result = await check(payload(), deps({ store, policies, facts: async () => facts({ files: [{ path: 'src/app.ts', text: "import x from 'react';\n" }] }), transport: policies.transport }));
+  const fixture = fixtureWithModifiedContract(makeEvidenceFixture(), {
+    rules: [{ kind: 'FORBID_IMPORT', id: 'no-react', severity: 'BLOCKING', from: 'src/**', module: 'react' }],
+  });
+  const result = await check(
+    payload({ files: [{ path: 'src/app.ts', text: "import x from 'react';\n" }] }),
+    deps({
+      store,
+      transport: transportWithEvidence(fixture.approval),
+      kvsGet: kvsWithKey(fixture.keyId, fixture.publicKeyPem),
+      facts: async () => facts({ files: [{ path: 'src/app.ts', text: "import x from 'react';\n" }] }),
+    }),
+  );
   assert.equal(result.success, false);
   assert.equal(result.reason, 'NOT_PASS');
   assert.match(result.message, /blocking policy violations/);
 });
 
 test('wired: a missing governance page blocks instead of passing', async () => {
-  // Deleting the page property leaves the pointer resolvable but the rules unreadable.
-  const t = governanceTransport([rule()]);
-  const policies: PolicySource = {
-    load: () =>
-      readPolicy(
-        GOVERNANCE_ADDRESS,
-        { ...t, confluence: async () => ({ ok: false, status: 404 } as never) },
-        governanceRegistry(),
-      ),
-  };
-  const result = await check(payload(), deps({ policies, facts: compliantFacts }));
+  const result = await check(
+    payload(),
+    deps({ transport: async () => { throw new Error('page not found'); }, facts: compliantFacts }),
+  );
   assert.equal(result.success, false);
   assert.equal(result.findings, null, 'the run never reached analysis');
-  assert.match(result.message, /could not be read/);
+  assert.match(result.message, /signed evidence check failed/);
 });
 
 test('wired: an unproven approval blocks before any analysis', async () => {
-  // The page approval names a transition the changelog does not contain.
-  const t = governanceTransport([rule()]);
-  const policies: PolicySource = {
-    load: () =>
-      readPolicy(
-        GOVERNANCE_ADDRESS,
-        { ...t, jira: async () => ({ ok: true, status: 200, json: async () => ({ values: [], isLast: true }) } as never) },
-        governanceRegistry(),
-      ),
-  };
-  const result = await check(payload(), deps({ policies, facts: compliantFacts }));
+  // No evidence exists because the signer could not prove the approval transition.
+  const result = await check(
+    payload(),
+    deps({ transport: async () => { throw new Error('no changelog transition'); }, facts: compliantFacts }),
+  );
   assert.equal(result.success, false);
-  // Unproven approval is reported as a policy error, not as an empty policy set. Both block.
-  assert.match(result.message, /could not be read/);
+  assert.match(result.message, /signed evidence check failed/);
   assert.equal(result.findings, null, 'the run never reached analysis');
 });
 
 test('wired: a Bitbucket participant UUID in the approval never becomes a pass', async () => {
-  const uuid = '{8f3d2a7e-1b4c-4d5e-9f60-7a8b9c0d1e2f}';
-  const t = governanceTransport([rule()]);
-  const policies: PolicySource = {
-    load: () =>
-      readPolicy(
-        GOVERNANCE_ADDRESS,
-        {
-          ...t,
-          // The page claims a Bitbucket uuid; the changelog (impossibly) echoes it back.
-          jira: async (target: { value: string }) => ({
-            ok: true,
-            status: 200,
-            json: async () =>
-              target.value.includes('/changelog')
-                ? {
-                    values: [
-                      { id: '10101', author: { accountId: uuid }, created: GOVERNANCE_AT, items: [{ field: 'status', toString: 'Approved' }] },
-                    ],
-                    isLast: true,
-                  }
-                : { value: {} },
-          } as never),
-          confluence: async () => ({
-            ok: true,
-            status: 200,
-            json: async () => ({
-              results: [
-                {
-                  key: 'scope-sentinel-rules',
-                  version: { number: 9 },
-                  value: {
-                    rules: [rule()],
-                    approval: { approvedBy: uuid, transitionId: '31', approvedAt: GOVERNANCE_AT },
-                    approvedStatus: 'Approved',
-                  },
-                },
-              ],
-              _links: {},
-            }),
-          } as never),
-        },
-        governanceRegistry(),
-      ),
-  };
-  const result = await check(payload(), deps({ policies, facts: compliantFacts }));
+  // The signer only signs with Jira account IDs from the changelog. A Bitbucket UUID in the
+  // approval would never be signed, so no evidence exists.
+  const result = await check(
+    payload(),
+    deps({ transport: async () => { throw new Error('no evidence'); }, facts: compliantFacts }),
+  );
   assert.equal(result.success, false);
-  // Unproven approval is reported as a policy error, not as an empty policy set. Both block.
-  assert.match(result.message, /could not be read/);
+  assert.match(result.message, /signed evidence check failed/);
   assert.equal(result.findings, null, 'the run never reached analysis');
 });

@@ -2,8 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { compile, type ContractRecord } from '../src/core/policy/compile.ts';
-import { blockingFindings, isComplete, evaluatePolicy, type ChangedFile } from '../src/core/policy/evaluate.ts';
+import { compile, type ContractRecord } from '../src/core/policy/compile';
+import { blockingFindings, isComplete, evaluatePolicy, type ChangedFile } from '../src/core/policy/evaluate';
 
 const approval = { approvedBy: 'acct-1', approvedAt: '2026-11-19T00:00:00Z', transitionId: 't-1' };
 

@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SCOPE-SENTINEL — OBSIDIAN SIGNAL</title>
+    <style>
+      /* Boot diagnostic - visible until React mounts */
+      #boot-diagnostic {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        background: #080A0F;
+        color: #EDF1F7;
+        font-family: 'Ubuntu Sans', system-ui, sans-serif;
+        z-index: 9999;
+        transition: opacity 0.3s ease, visibility 0.3s ease;
+      }
+      #boot-diagnostic.hidden {
+        opacity: 0;
+        visibility: hidden;
+      }
+      .boot-spinner {
+        width: 40px;
+        height: 40px;
+        border: 3px solid #1D2432;
+        border-top-color: #9B8CFF;
+        border-radius: 50%;
+        animation: boot-spin 1s linear infinite;
+      }
+      @keyframes boot-spin {
+        to { transform: rotate(360deg); }
+      }
+      .boot-text {
+        margin-top: 1rem;
+        font-size: 0.875rem;
+        color: #8491A3;
+        text-align: center;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #boot-diagnostic {
+          transition: none;
+        }
+        .boot-spinner {
+          animation: none;
+        }
+      }
+    </style>
+  </head>
+  <body class="bg-canvas text-text-primary font-body antialiased">
+    <div id="boot-diagnostic">
+      <div class="boot-spinner"></div>
+      <div class="boot-text">INITIALIZING SCOPE-SENTINEL…</div>
+    </div>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

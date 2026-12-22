@@ -7,7 +7,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { transitionBlocker, type StatusChange } from '../src/core/contract/provenance.ts';
+import { transitionBlocker, type StatusChange } from '../src/core/contract/provenance';
 
 const APPROVER = '5b10ac8d82e05b22cc7d4ef5';
 const BITBUCKET_UUID = '{8f3d2a7e-1b4c-4d5e-9f60-7a8b9c0d1e2f}';

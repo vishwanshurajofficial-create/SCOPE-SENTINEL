@@ -8,8 +8,18 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readPolicy, type PolicyTransport } from '../src/forge/policySource.ts';
-import { mappingKey, scopeHash, issueHash, getInstallationId, type ConfigStore, type PolicyAddress } from '../src/forge/configRegistry.ts';
+import { readPolicy, verifyPolicySource, type PolicyTransport } from '../src/forge/policySource';
+import {
+  mappingKey,
+  approvalKey,
+  activeKey,
+  type ConfigStore,
+  type PolicyAddress,
+} from '../src/forge/configRegistry';
+import {
+  buildApprovalEvent,
+  buildApprovedPointer,
+} from '../src/forge/approvalLedger';
 
 const ADDRESS: PolicyAddress = {
   workspaceUuid: '{cc8e193d-7603-4dfd-8771-fcc8960aa0fb}',
@@ -30,92 +40,13 @@ const response = (body: unknown, status = 200) => ({
 });
 
 /** In-memory registry. A missing mapping must behave like KVS: `undefined`, not a throw. */
-function registry(mapping: unknown = { issueKey: 'GOV-7', pageId: '524291' }, ledgerData?: { approvalEvent: { scopeHash: string; approvalId: string }; activePointer: { issueHash: string }; revocationMarker?: unknown }): ConfigStore {
-  const values = new Map<string, unknown>();
+function registry(mapping: unknown = { issueKey: 'GOV-7', pageId: '524291' }, seed: Record<string, unknown> = {}): ConfigStore {
+  const values = new Map<string, unknown>(Object.entries(seed));
   values.set(mappingKey(ADDRESS), mapping);
-  
-  // Add ledger data if provided
-  if (ledgerData) {
-    const scopeHashValue = ledgerData.approvalEvent.scopeHash;
-    const issueHashValue = ledgerData.activePointer.issueHash;
-    const approvalId = ledgerData.approvalEvent.approvalId;
-    values.set(`approval.${scopeHashValue}.${approvalId}`, ledgerData.approvalEvent);
-    values.set(`active.${scopeHashValue}.${issueHashValue}`, ledgerData.activePointer);
-    if (ledgerData.revocationMarker) {
-      values.set(`revoked.${scopeHashValue}.${approvalId}`, ledgerData.revocationMarker);
-    }
-  }
-  
   return {
     get: async (key) => values.get(key),
     set: async (key, value) => void values.set(key, value),
   };
-}
-
-/** Creates a complete ledger fixture for a healthy approval. */
-function ledgerFixture(overrides: { approvalId?: string; status?: 'APPROVED' | 'REVOKED' } = {}) {
-  const approvalId = overrides.approvalId ?? 'test-approval-id';
-  const status = overrides.status ?? 'APPROVED';
-  
-  // Compute the same hashes that production code uses
-  const installationId = getInstallationId();
-  const workspaceUuid = '{cc8e193d-7603-4dfd-8771-fcc8960aa0fb}';
-  const repositoryUuid = '{15a31549-1cff-45dc-9d0d-310114c5038b}';
-  
-  const scopeHashValue = scopeHash({ installationId, workspaceUuid, repositoryUuid });
-  const issueHashValue = issueHash(scopeHashValue, 'GOV-7');
-  
-  const approvalEvent = {
-    schemaVersion: 1,
-    approvalId,
-    eventType: 'APPROVED',
-    scopeHash: scopeHashValue,
-    installationId: 'local-dev',
-    workspaceUuid: '{cc8e193d-7603-4dfd-8771-fcc8960aa0fb}',
-    repositoryUuid: '{15a31549-1cff-45dc-9d0d-310114c5038b}',
-    jiraIssueKey: 'GOV-7',
-    contractDigest: 'test-contract-digest',
-    rulesDigest: 'test-rules-digest',
-    policyDigest: 'test-policy-digest',
-    approverAccountId: '5b10ac8d82e05b22cc7d4ef5',
-    approvalTimestamp: '2026-11-01T09:15:00.000+0000',
-    approvalReference: 'APPR-20261101-test',
-    confluencePageId: '524291',
-    confluencePropertyKey: 'scope-sentinel-rules',
-    confluencePropertyId: 'prop-1',
-    confluencePropertyVersion: 9,
-  };
-  
-  const activePointer = {
-    schemaVersion: 1,
-    scopeHash: scopeHashValue,
-    issueHash: issueHashValue,
-    jiraIssueKey: 'GOV-7',
-    status: status,
-    approvalId: status === 'APPROVED' ? approvalId : undefined,
-    policyDigest: 'test-policy-digest',
-    pointerRevisionId: 'test-revision-id',
-    updatedAt: '2026-11-01T09:15:00.000+0000',
-    updatedBy: '5b10ac8d82e05b22cc7d4ef5',
-    ...(status === 'REVOKED' ? {
-      revokedAt: '2026-11-02T09:15:00.000+0000',
-      revokedBy: '5b10ac8d82e05b22cc7d4ef5',
-      revokedApprovalId: approvalId,
-    } : {}),
-  };
-  
-  const revocationMarker = status === 'REVOKED' ? {
-    schemaVersion: 1,
-    revocationId: 'test-revocation-id',
-    eventType: 'REVOKED',
-    approvalId,
-    scopeHash: scopeHashValue,
-    revokerAccountId: '5b10ac8d82e05b22cc7d4ef5',
-    revocationTimestamp: '2026-11-02T09:15:00.000+0000',
-    revocationReference: 'REVK-20261102-test',
-  } : undefined;
-  
-  return { approvalEvent, activePointer, revocationMarker };
 }
 
 const changelog = {
@@ -203,8 +134,52 @@ function transport(routes: Record<string, unknown>): PolicyTransport & { calls: 
   return Object.assign({ jira: route_, confluence: route_ }, { calls });
 }
 
-const healthy = () => {
-  const ledger = ledgerFixture();
+const MAPPING = { issueKey: 'GOV-7', pageId: '524291' } as const;
+
+/**
+ * A healthy ledger, computed with the production builders from exactly the source the fixtures
+ * serve. There is no hand-written digest here to drift from the content contract.
+ */
+async function healthyLedger() {
+  const base = transport({
+    '/changelog': changelog,
+    '/properties/scope-sentinel-contract': contract,
+    '/pages/524291/properties': properties(),
+  });
+  const verified = await verifyPolicySource(MAPPING, base, ADDRESS);
+  assert.ok(verified.evidence, verified.read.error ?? 'fixture must verify at source level');
+  const evidence = verified.evidence;
+  const event = buildApprovalEvent({
+    identity: evidence.identity,
+    mapping: MAPPING,
+    contract: evidence.contract,
+    source: evidence.source,
+    digests: evidence.digests,
+    approverAccountId: APPROVER,
+    at: new Date(AT),
+  });
+  const pointer = buildApprovedPointer({
+    identity: evidence.identity,
+    approval: event,
+    actorAccountId: APPROVER,
+    at: new Date(AT),
+  });
+  return {
+    event,
+    pointer,
+    seed: {
+      [approvalKey(evidence.identity.scopeHash, event.approvalId)]: event,
+      [activeKey(evidence.identity.scopeHash, evidence.identity.issueHash)]: pointer,
+    },
+  };
+}
+
+/**
+ * Read a healthy policy. The ledger seed is attached here once, so a test that only changes the
+ * transport is proving the source refused before the ledger was ever trusted.
+ */
+const healthy = async () => {
+  const { seed } = await healthyLedger();
   return {
     transport: transport({
       '/changelog': changelog,
@@ -212,18 +187,14 @@ const healthy = () => {
       '/pages/524291/properties': properties(),
       '/issue/GOV-7?fields=status': currentStatus,
     }),
-    registry: registry(undefined, {
-      approvalEvent: ledger.approvalEvent,
-      activePointer: ledger.activePointer,
-      revocationMarker: ledger.revocationMarker,
-    }),
+    registry: registry(undefined, seed),
   };
 };
 
 // ---------------------------------------------------------------- the happy read
 
 test('the records are read and compiled into one policy record', async () => {
-  const { transport: t, registry: reg } = healthy();
+  const { transport: t, registry: reg } = await healthy();
   const read = await readPolicy(ADDRESS, t, reg);
   assert.equal(read.error, undefined);
   assert.equal(read.records.length, 1);
@@ -237,22 +208,22 @@ test('the records are read and compiled into one policy record', async () => {
 });
 
 test('the rules come from the page-properties endpoint, never from an unverified inline parameter', async () => {
-  const { transport: t } = healthy();
-  await readPolicy(ADDRESS, t, registry());
+  const { transport: t, registry: reg } = await healthy();
+  await readPolicy(ADDRESS, t, reg);
   assert.ok(t.calls.some((call) => call.includes('/wiki/api/v2/pages/524291/properties?key=scope-sentinel-rules')));
   assert.ok(!t.calls.some((call) => call.includes('include-properties')));
 });
 
 test('the mapping comes from this app\'s registry, so no Bitbucket property is requested', async () => {
-  const { transport: t } = healthy();
-  await readPolicy(ADDRESS, t, registry());
+  const { transport: t, registry: reg } = await healthy();
+  await readPolicy(ADDRESS, t, reg);
   assert.ok(!t.calls.some((call) => call.includes('/2.0/repositories/')));
 });
 
 // ---------------------------------------------------------------- the registry
 
 test('a repository with no configured mapping blocks, and says how to fix it', async () => {
-  const { transport: t } = healthy();
+  const { transport: t } = await healthy();
   const empty: ConfigStore = { get: async () => undefined, set: async () => undefined };
   const read = await readPolicy(ADDRESS, t, empty);
   assert.equal(read.records.length, 0);
@@ -261,7 +232,7 @@ test('a repository with no configured mapping blocks, and says how to fix it', a
 });
 
 test('a stored mapping with a bad issue key is refused before any request', async () => {
-  const { transport: t } = healthy();
+  const { transport: t } = await healthy();
   const read = await readPolicy(ADDRESS, t, registry({ issueKey: '../../etc', pageId: '1' }));
   assert.match(read.error ?? '', /valid Jira issue key/);
   assert.equal(t.calls.length, 0);
@@ -272,22 +243,30 @@ test('a mapping stored for another repository is not read for this one', async (
     workspaceUuid: ADDRESS.workspaceUuid,
     repositoryUuid: '{00000000-0000-4000-8000-000000000000}',
   };
-  const { transport: t } = healthy();
+  const { transport: t } = await healthy();
   const read = await readPolicy(other, t, registry());
   assert.match(read.error ?? '', /no governance mapping is configured/);
 });
 
 // ---------------------------------------------------------------- refusals: never a pass
 
-test('a missing contract is absent, not an unreadable one, and the rules are still read', async () => {
-  // 404 is evidence still to supply: the admin page reports INCOMPLETE, and the merge check blocks
-  // through the null contract rather than through a read error.
+test('a missing contract fails the ledger-required read: no approval can be bound to nothing', async () => {
+  // 404 is evidence still to supply. Source-only verification may still describe the page (setup
+  // needs that), but the merge path must refuse rather than pass through a null contract.
   const t = transport({ '/changelog': changelog, '/pages/524291/properties': properties() });
-  const read = await readPolicy(ADDRESS, t, registry());
+  const { seed } = await healthyLedger();
+  const read = await readPolicy(ADDRESS, t, registry(undefined, seed));
   assert.equal(read.contract, null);
-  assert.equal(read.contractBlocker, null);
-  assert.equal(read.error, undefined);
+  // The source record may still be described; the read error is what makes the merge block.
   assert.equal(read.records.length, 1);
+  assert.equal(read.stage, 'contract-absent');
+  assert.match(read.error ?? '', /no change contract exists/);
+
+  const sourceOnly = await verifyPolicySource(MAPPING, t, ADDRESS);
+  assert.equal(sourceOnly.evidence, null);
+  assert.equal(sourceOnly.read.contract, null);
+  assert.equal(sourceOnly.read.records.length, 1);
+  assert.equal(sourceOnly.read.error, undefined);
 });
 
 test('a contract that is present but unreadable carries a blocker', async () => {
@@ -483,7 +462,7 @@ test('a cursor is decoded once, so the server\'s escaping is not escaped again',
   // `_links.next` carries the cursor percent-encoded; `route` re-encodes whatever it interpolates.
   // Taking the encoded form straight from the link would send `a%2Fb` as `a%252Fb` and page forever.
   const calls: string[] = [];
-  const ledger = ledgerFixture();
+  const { seed } = await healthyLedger();
   const respond = async (target: { value: string }) => {
     calls.push(target.value);
     if (target.value.includes('/changelog')) return response(changelog);
@@ -505,11 +484,7 @@ test('a cursor is decoded once, so the server\'s escaping is not escaped again',
         : properties(),
     );
   };
-  const read = await readPolicy(ADDRESS, { jira: respond, confluence: respond }, registry(undefined, {
-    approvalEvent: ledger.approvalEvent,
-    activePointer: ledger.activePointer,
-    revocationMarker: ledger.revocationMarker,
-  }));
+  const read = await readPolicy(ADDRESS, { jira: respond, confluence: respond }, registry(undefined, seed));
   assert.equal(read.error, undefined);
   assert.equal(calls.length, 5, 'changelog + contract + two property pages + current status');
   // Base64-ish cursors stay as-is; the point is that `encodeURIComponent` was applied to the raw value.
@@ -519,18 +494,14 @@ test('a cursor is decoded once, so the server\'s escaping is not escaped again',
 
 test('a property list that is short on its first page stops, rather than paging the whole space', async () => {
   const calls: string[] = [];
-  const ledger = ledgerFixture();
+  const { seed } = await healthyLedger();
   const respond = async (target: { value: string }) => {
     calls.push(target.value);
     if (target.value.includes('/changelog')) return response(changelog);
     if (target.value.includes('scope-sentinel-contract')) return response(contract);
     return response({ results: [], _links: { next: 'https://x/next?cursor=more' } });
   };
-  const read = await readPolicy(ADDRESS, { jira: respond, confluence: respond }, registry(undefined, {
-    approvalEvent: ledger.approvalEvent,
-    activePointer: ledger.activePointer,
-    revocationMarker: ledger.revocationMarker,
-  }));
+  const read = await readPolicy(ADDRESS, { jira: respond, confluence: respond }, registry(undefined, seed));
   assert.match(read.error ?? '', /no "scope-sentinel-rules" property/);
   assert.equal(calls.filter((c) => c.includes('/pages/524291/properties')).length, 1);
 });

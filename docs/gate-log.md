@@ -503,3 +503,152 @@ The invocation log now also carries `correlationId` (the storage identity) and p
 stored row and a large PR's shape is visible without copying verdict payloads into logs. Verified
 locally: the emitted line parses, contains no source text, and the `no-db` aggregate reads
 `{"verdicts":3,"violations":3,"files":3,"severities":["BLOCKING"],"blocking":true,"sample":[...]}`.
+
+## 2026-12-20 — Phase 4 approval-ledger integrity (final gates)
+
+All commands below were run in the project root after the last code and test edit. They are local
+Node runs against fixture stores and fixture Jira/Confluence responses. No Forge runtime, KVS call,
+live Bitbucket request or deploy was involved.
+
+### Baseline before Phase 4 edits
+
+- `npm test`: 392 tests, 379 pass, 13 fail (all in `test/pipeline.test.ts`).
+- `npm run typecheck`: exit 2, six pre-existing fixture errors in `test/pipeline.test.ts`.
+- Frontend typecheck: exit 0. The frontend source and built assets were hashed before any work.
+
+### Final gates (actual)
+
+```
+$ npm run typecheck                      → exit 0
+$ npm test                               → exit 0; tests 718, pass 718, fail 0, skipped 0
+$ npm run validate                       → exit 0
+  manifest: VALID against @forge/manifest full schema
+  self-check: invalid trigger correctly rejected (validator is live)
+$ cd static/scope-sentinel-ui
+$ npm run typecheck                      → exit 0
+$ npm run build                          → exit 0
+$ npm run build:forge                    → exit 0
+$ git diff --check                       → exit 0
+```
+
+Targeted counts from the same tree: `test/approvalLedger.test.ts` 281/281,
+`test/approvalFlow.test.ts` 32/32, `test/productionMerge.test.ts` 13/13,
+`test/policySource.test.ts` 23/23, `test/adminService.test.ts` 36/36,
+`test/manifest.test.ts` 8/8.
+
+### Frontend preservation (measured)
+
+- 21 frontend source files: `sha256sum -c` against the pre-Phase-4 snapshot passed after all runs.
+- 25 build files: the local-target build was run, then the Forge-target build. The resulting
+  `static/scope-sentinel-ui/build` matched the pre-Phase-4 snapshot file-for-file (`sha256sum -c`
+  exit 0). Baseline assets restored: `index-CKsNY9lY.js` `56c9e547…`, `index-Di7x5lE5.css`
+  `646f4efd…`, `index-Dqyf5nOg.js` `35ed4abf…`, `index-mp6Jc4wF.js` `06d9a023…`.
+- No frontend source file was edited in Phase 4. The frontend remains untracked at baseline.
+
+### What the gates exercise
+
+Production merge path (`bitbucket:mergeCheck` → `mergeCheck.handler` → `forgePolicySource` →
+`readPolicy` → `verifyPolicyWithLedger` → `resolveApprovalLedger`) against an in-memory store with
+`FAIL_IF_EXISTS`/`OVERRIDE`, fixture transport and fixed clock: approved read, revoked read, missing
+event, missing mapping, missing store, changed policy after approval, tampered event, repository,
+issue and page isolation, production default/factory wiring, and the policy-error log redaction.
+
+Approval/revocation and allowlist flows: marker race during approval, four partial-write paths,
+readback failures, retry repair, revocation precedence, idempotent revocation, commit-boundary
+authority re-checks, malformed allowlist refusal without overwrite, and the resolver's unfiltered
+`initializeApprovers` payload.
+
+`test/approvalLedger.test.ts` covers schema v2 exact-key parsers, cross-record checks, digest
+binding for every approval-relevant field, wrong property versions and allowlist parsing.
+
+### Audit follow-ups closed in this pass
+
+- C45 (Phase 4 state; superseded in Phase 4.2): read-only resolver handlers required only a signed-in
+  account. Docs stated this instead of claiming repository-admin checks on every handler; the
+  residual read exposure was recorded. Phase 4.2 closed it in code — see the final section.
+- C46: the merge `policy_error` log records only `errorCode` and `stage`; regression test asserts no
+  account ids or stored rule text.
+- C47: docs and error text no longer say a malformed allowlist can simply be re-initialized in-app;
+  its key must be removed out-of-band first. `initializeApprovers` still refuses to overwrite.
+- C48: `initializeApprovers` takes the payload array intact; a mixed list is rejected, not filtered.
+- Allowlist comments now say readback cannot detect a lost update, matching the docs.
+- `revokedReadiness` returned placeholder policy counts on the revoke success response; recorded as
+  a low, non-security residual in `docs/PHASE-4-FINAL-REPORT.md`. Corrected in Phase 4.2.
+
+### Not run, and why
+
+```
+$ forge login / forge deploy            → NOT RUN. No deployment is authorised in this task.
+$ live merge check on a real PR         → NOT RUN. No Forge runtime or test installation here.
+$ live KVS concurrency / conditional passes → NOT RUN. Only the documented per-key fixture semantics.
+$ live Confluence property write/version → NOT RUN. The self-referential approval property write is unverified.
+```
+
+So these gates do not establish production readiness. They establish that the local code path,
+parsers, state transitions and production wiring behave as tested, and that the frontend baseline is
+preserved. Live assumptions and residual limits are listed in `docs/PHASE-4-FINAL-REPORT.md` (F).
+
+
+## Phase 4.2 — fast-track security closure (2026-12-20)
+
+Baseline: Phase 4 green, 718 tests passing, 0 failing, 0 skipped. All work stayed on
+`ui/obsidian-signal-custom-ui`; no commit, push, deploy or installation was performed.
+
+### What changed
+
+- **C45 read authorization (resolved in code, live unverified).** `getConfiguration`,
+  `getApprovalStatus` and `validateConfiguration` now require effective repository `admin` or current
+  allowlist membership, resolved before any mapping, ledger, Jira or Confluence read. Denied callers
+  get a fixed detail and no sensitive read. Non-admin allowlisted approvers receive a minimized view:
+  saved mapping, safe policy metadata, governance status and fixed detail; approval ids, references,
+  digests, approver/revoker account ids and raw verification errors are omitted. Repository admins
+  keep full detail. Non-admin approvers may validate only the saved mapping; arbitrary-target
+  validation is admin-only. Approve/revoke responses are minimized for non-admin approvers too.
+- **Bootstrap from Overview.** New `InitialSetupPanel` offers a first mapping
+  (validate → save only when source is `READY`) and a first approver (`addApprover`, then an
+  explicitly confirmed `initializeApprovers` for that one account only when the backend reports the
+  list absent). It never approves, reads the allowlist, removes members, or re-points a saved
+  mapping. No backend operations were added.
+- **P3 fixes.** Merge facts-read and outer-catch logs no longer include raw exception text/stacks and
+  return fixed messages (C49); revoked-readiness placeholders replaced with honest `checked:false`
+  detail; allowed KVS transaction wording corrected (no conditional transaction/CAS across plain
+  keys); stale approval copy corrected (C44); C45/bootstrap docs and operator runbook updated.
+- **KVS conditional-transaction spike (report only).** Conditions apply only to Custom Entity Store
+  records (not configured); plain-key transactions are unconditional and transaction `.set` has no
+  `FAIL_IF_EXISTS`. No exactly-one-winner/concurrency guarantee was added or claimed.
+
+### Gate run
+
+```
+$ node --test test/approvalFlow.test.ts test/adminService.test.ts test/adminAuthorization.test.ts \
+    test/productionMerge.test.ts test/pipeline.test.ts test/frontendGovernance.test.ts
+  → 165 pass, 0 fail, 0 skipped (includes C45, minimization, merge-redaction and setup-helper tests)
+
+$ npm run typecheck                 → exit 0
+$ (static/scope-sentinel-ui) npm run typecheck → exit 0
+$ (static/scope-sentinel-ui) npm run build      → local target built
+$ (static/scope-sentinel-ui) npm run build:forge → Forge target built
+$ npm test                          → 732 pass, 0 fail, 0 skipped (baseline 718; +14 tests)
+$ npm run validate                  → manifest VALID
+```
+
+Static review confirmed: no new manifest scopes (`storage:app` and `read:page:confluence` only; no
+write scope, no `app.storage`), no direct `@forge/bridge` import or `invoke()` in the setup panel, no
+approve/revoke/remove path in it, no raw exception text in the merge outer catch, and the stale
+approval copy no longer appears in source or the served bundle.
+
+### Not run
+
+```
+$ forge whoami / install list / environments list / version list → BLOCKED before any API call.
+  The Forge CLI failed on the Node version check with the project Node; with a compatible Node
+  (v24.22.3) macOS keychain access hung. No installation was inspected and no deployed code was
+  validated.
+$ live U34/U35, live KVS races, live Confluence property-version write → NOT RUN.
+$ commit / push / deploy / install → NOT AUTHORISED AND NOT RUN.
+```
+
+Release verdict: code complete and locally green for the scoped fixes; **not release-ready to
+production** until a live development installation validates U34/U35, read authorization (including
+effective permissions and minimized views), setup flow, KVS race semantics and Confluence property
+versioning. See `docs/PHASE-4.2-FINAL-REPORT.md`.

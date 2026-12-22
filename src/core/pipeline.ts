@@ -10,24 +10,24 @@
  *   - no applicable policies  → INCOMPLETE, because an empty policy set is not proof of compliance
  *   - no usable contract      → INCOMPLETE from `checkScope`, which is OPEN-2's block
  */
-import { analyzeSource } from './analyze/imports.ts';
-import { checkScope, scopeIsComplete, toVerdicts, type ScopeFinding } from './contract/scope.ts';
-import type { JiraChangeContract } from './contract/changeContract.ts';
-import { type CompiledPolicy, sha256 } from './policy/compile.ts';
+import { analyzeSource } from './analyze/imports';
+import { checkScope, scopeIsComplete, toVerdicts, type ScopeFinding } from './contract/scope';
+import type { JiraChangeContract } from './contract/changeContract';
+import { type CompiledPolicy, sha256 } from './policy/compile';
 import {
   type ChangedFile,
   type Verdict,
   evaluatePolicy,
   isComplete,
-} from './policy/evaluate.ts';
+} from './policy/evaluate';
 import {
   type Completeness,
   type EvidenceSnapshot,
   type PrIdentity,
   type SnapshotInput,
   buildSnapshot,
-} from './evidence/snapshot.ts';
-import { deriveDecision } from './decide.ts';
+} from './evidence/snapshot';
+import { deriveDecision } from './decide';
 
 /** The facts the analysis needs. Fetching them is the adapter's job; this module never does I/O. */
 export interface AnalysisInput {

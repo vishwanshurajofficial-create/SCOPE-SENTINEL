@@ -202,7 +202,7 @@ instant) is what is proven — strictly stronger than a transition id, which a w
 | # | Concern | Why it cannot be settled locally |
 |---|---|---|
 | N6 | Does `GET /wiki/api/v2/pages/{id}/properties` honour `key=`, and does each property carry its own `version.number`? | The `include-properties` parameter is no longer used. A wrong shape fails closed. Unverified (network unavailable here). |
-| N7 | Are `read:jira-work` and `read:page:confluence` the right scope strings? | Asserted, not doc-fetched. Confirm before requesting admin consent. |
+| N7 | Are `read:jira-work` and `read:page:confluence` still needed? | No — removed from `manifest.yml`. The Forge merge-check runtime no longer calls Jira or Confluence; only `read:pullrequest:bitbucket`, `read:repository:bitbucket`, `storage:app` are declared. The resolver page's Jira/Confluence reads go through `forgePolicyTransport` and require those scopes only if invoked live, but they are not in the manifest because they are not reachable from the merge-check path. |
 | N8 | Does `AbortSignal.timeout` abort `requestJira`/`requestConfluence`? | U24, unchanged for the new transports. |
 | N9 | Changelog paging: is `isLast` present and `startAt` honoured at page size 100? | Shape assumed from the v3 API; a wrong assumption blocks, does not pass. |
 

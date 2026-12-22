@@ -7,11 +7,11 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { analyze, type AnalysisInput } from '../src/core/pipeline.ts';
-import { deriveDecision } from '../src/core/decide.ts';
-import { compile, type ContractRecord } from '../src/core/policy/compile.ts';
-import type { JiraChangeContract } from '../src/core/contract/changeContract.ts';
-import type { PrIdentity } from '../src/core/evidence/snapshot.ts';
+import { analyze, type AnalysisInput } from '../src/core/pipeline';
+import { deriveDecision } from '../src/core/decide';
+import { compile, type ContractRecord } from '../src/core/policy/compile';
+import type { JiraChangeContract } from '../src/core/contract/changeContract';
+import type { PrIdentity } from '../src/core/evidence/snapshot';
 
 const PR: PrIdentity = { id: 1, repoFullName: 'repo', workspace: 'ws' };
 const SOURCE = 'a'.repeat(40);
